@@ -130,10 +130,35 @@ def num(value, fmt=",.0f", suffix=""):
 
 def scored(value, reference, fmt, *, higher=False):
     """Compare only like-for-like measurements; leave unavailable comparisons neutral."""
-    style = "dim" if value is None else ""
+    style = "dim" if value is None else "bright_white"
     if value is not None and reference is not None and value != reference:
-        style = "green" if (value > reference) == higher else "dark_orange"
+        style = "bright_green" if (value > reference) == higher else "color(215)"
     return Text(num(value, fmt), style=style)
+
+
+def colored_number(value, fmt=",.0f", suffix="", *, style="cyan"):
+    label = num(value, fmt, suffix)
+    return Text(label, style="dim" if label == "—" else style)
+
+
+def direction_hit(value, suffix=""):
+    # The groups contain known target directions. Shade the observed hit rate
+    # by magnitude so it cannot be confused with skill against a baseline.
+    if value is None or not math.isfinite(value):
+        return colored_number(None)
+    colors = ("bright_white", "color(153)", "color(117)", "color(81)", "bold bright_cyan")
+    return colored_number(value, ".1f", suffix, style=colors[min(4, max(0, int(value / 20)))])
+
+
+def signed_number(value, fmt="+.4g"):
+    style = "bright_magenta" if value is not None and value < 0 else (
+        "bright_cyan" if value else "bright_white"
+    )
+    return colored_number(value, fmt, style=style)
+
+
+def move_label(label, sign):
+    return Text(label, style="bright_magenta" if sign < 0 else "bright_cyan" if sign > 0 else "bold bright_white")
 
 
 def flat_reference(report, key):
@@ -192,7 +217,7 @@ def forecast_table(report, prior, width, detailed):
             valid = [(v, 1 if balanced else count) for v, count in values if count and v is not None]
             return sum(v * n for v, n in valid) / sum(n for _, n in valid) if valid else None
         counts = [metric(f"trade/from_last/{label}_count") or 0 for label in ("down", "flat", "up")]
-        cells = [close("trade"), num(last, ",.4f"), direction("trade", "from_last")]
+        cells = [close("trade"), colored_number(last, ",.4f", style="bright_blue"), direction("trade", "from_last")]
         if width >= 110:
             cells += [scored(skill, 0, "+,.1f", higher=True),
                       direction("trade", "candle"), direction("trade", "path")]
@@ -201,10 +226,10 @@ def forecast_table(report, prior, width, detailed):
         if width >= 225:
             cells += [raw(key) for key in ("trade_size", "trade_count", "bid_size", "ask_size")]
             small = ("up_small", "down_small")
-            cells += [num(signed(small, "direction_accuracy_pct", balanced=True), ".1f"),
+            cells += [direction_hit(signed(small, "direction_accuracy_pct", balanced=True)),
                       scored(skill_pct(signed(small, "close_mae"), signed(small, "persistence_close_mae")),
                              0, "+.1f", higher=True),
-                      num(signed(("flat",), "close_mae"), ",.4f")]
+                      colored_number(signed(("flat",), "close_mae"), ",.4f")]
         if width >= 340:
             parts = [(metric(f"trade/abs_move_pct/{band}/count") or 0, band)
                      for band in ("05_1","1_2","gt_2")]
@@ -214,11 +239,11 @@ def forecast_table(report, prior, width, detailed):
                            for count, band in parts) / total if total else None
             # For non-flat moves, compare against a 50% random up/down guess.
             cells += [direction("bid","from_last"), direction("ask","from_last"),
-                      num(signed(("up_small", "up_large"), "direction_accuracy_pct"), ".1f"),
-                      num(signed(("down_small", "down_large"), "direction_accuracy_pct"), ".1f"),
+                      direction_hit(signed(("up_small", "up_large"), "direction_accuracy_pct")),
+                      direction_hit(signed(("down_small", "down_large"), "direction_accuracy_pct")),
                       scored(weighted("direction_accuracy_pct"),50,".1f",higher=True),
                       scored(weighted("close_mae"),weighted("persistence_close_mae"),",.4f"),
-                      num(weighted("persistence_close_mae"),",.4f"),
+                      colored_number(weighted("persistence_close_mae"), ",.4f", style="bright_blue"),
                       scored(skill_pct(weighted("close_mae"), weighted("persistence_close_mae")),
                              0, "+.1f", higher=True)]
         table.add_row(f"{frame} / {n:02d}", *cells)
@@ -400,10 +425,11 @@ def move_summary_panel(report, title, horizon):
     table.add_column("Group", no_wrap=True)
     for column in ("Pairs", "Share %", "Dir %", "MAE $", "Base $", "Skill %", "Bias $"):
         table.add_column(column, justify="right", no_wrap=True)
-    for label, n, share, hit, error, base, bias in signed_move_summary(report, horizon):
-        table.add_row(label, num(n), num(share, ".2f"), num(hit, ".1f"), scored(error, base, ".4g"),
-                      num(base, ".4g"), scored(skill_pct(error, base), 0, "+.1f", higher=True),
-                      num(bias, "+.4g"))
+    for i, (label, n, share, hit, error, base, bias) in enumerate(signed_move_summary(report, horizon)):
+        table.add_row(move_label(label, i - 2), colored_number(n), colored_number(share, ".2f"),
+                      direction_hit(hit), scored(error, base, ".4g"),
+                      colored_number(base, ".4g", style="bright_blue"),
+                      scored(skill_pct(error, base), 0, "+.1f", higher=True), signed_number(bias))
     return titled_panel(table, title, expand=False)
 
 
@@ -421,10 +447,12 @@ def fine_move_panel(report, title, horizon):
         def value(key):
             return report.get(f"{stem}/{i}/{key}")
         n, error, base = (value(k) for k in ("count", "close_mae", "persistence_close_mae"))
-        table.add_row(label, num(n), num(100*n/total if total and n is not None else None, ".2f"),
-                      num(value("direction_accuracy_pct"), ".1f"), scored(error, base, ".4g"),
-                      num(base, ".4g"), scored(skill_pct(error, base), 0, "+.1f", higher=True),
-                      num(value("signed_error"), "+.4g"), num(value("p90_lower"), ".4g"))
+        table.add_row(move_label(label, i - CENTER), colored_number(n),
+                      colored_number(100 * n / total if total and n is not None else None, ".2f"),
+                      direction_hit(value("direction_accuracy_pct")), scored(error, base, ".4g"),
+                      colored_number(base, ".4g", style="bright_blue"),
+                      scored(skill_pct(error, base), 0, "+.1f", higher=True),
+                      signed_number(value("signed_error")), colored_number(value("p90_lower"), ".4g"))
     exact = report.get(f"{stem}/{CENTER}/exact_flat_count")
     flat = report.get(f"{stem}/{CENTER}/predicted_near_flat_pct")
     false_flat = (sum(report.get(f"{stem}/{i}/count", 0)
@@ -432,8 +460,8 @@ def fine_move_panel(report, title, horizon):
                       for i in range(len(FINE_MOVE_LABELS)) if i != CENTER)
                   / (total-report[f"{stem}/{CENTER}/count"])
                   if total > report.get(f"{stem}/{CENTER}/count", 0) else None)
-    note = Text(f"Exact flats {num(exact)} · Near-flat hit {num(flat, '.1f', '%')} · "
-                f"False flat {num(false_flat, '.1f', '%')}", style="dim")
+    note = Text.assemble("Exact flats ", colored_number(exact), " · Near-flat hit ",
+                         direction_hit(flat, "%"), " · False flat ", colored_number(false_flat, ".1f", "%"))
     return titled_panel(Group(table, note), title, expand=False)
 
 
@@ -449,9 +477,12 @@ def move_by_price_panel(report, title, horizon, *, compact=False):
             n = report.get(f"{key}/count")
             hit = report.get(f"{key}/direction_accuracy_pct")
             skill = skill_pct(report.get(f"{key}/close_mae"), report.get(f"{key}/persistence_close_mae"))
-            fields = (num(n), num(hit, ".1f", "%"), num(skill, "+.3g" if compact else "+.1f", "%"))
-            cells.append("\n".join(fields) if compact else " / ".join(fields))
-        table.add_row(label, *cells)
+            skill_text = scored(skill, 0, "+.3g" if compact else "+.1f", higher=True)
+            if skill is not None:
+                skill_text.append("%")
+            fields = (colored_number(n), direction_hit(hit, "%"), skill_text)
+            cells.append(Text("\n" if compact else " / ").join(fields))
+        table.add_row(move_label(label, i - CENTER), *cells)
     order = "pairs, direction hit, and MAE skill top to bottom" if compact else "pairs / direction hit / MAE skill"
     explanation = Text(f"Trade close · Each cell shows {order}.", style="dim")
     return titled_panel(Group(explanation, table), title, expand=False)
@@ -464,13 +495,20 @@ def distribution_panel(report, title, horizon, *, census=False):
         table.add_column(label, justify="right")
     counts = report.get("counts")
     slot = SLOT_NAMES.index(horizon)
-    for i, label in enumerate(FINE_MOVE_LABELS):
+    rows = []
+    for i in range(len(FINE_MOVE_LABELS)):
         if census:
             values = [counts[slot][band][i] if counts else None for band in range(len(PRICE_LABELS))]
         else:
             values = [report.get(f"{horizon}/trade/fine_move/{band}/{i}/count")
                       for band in range(len(PRICE_LABELS))]
-        table.add_row(label, *(num(value) for value in values))
+        rows.append(values)
+    largest = [max((n or 0 for n in band), default=0) for band in zip(*rows)]
+    for i, (label, values) in enumerate(zip(FINE_MOVE_LABELS, rows)):
+        table.add_row(move_label(label, i - CENTER), *(
+            colored_number(n, style="bold bright_cyan" if n and n == peak else "cyan" if n else "dim")
+            for n, peak in zip(values, largest)
+        ))
     if census:
         header = (f"Pass {report['data_pass']} · {num(report['sessions'])} sessions · {num(report['origins'])} origins · saved once"
                   if counts else "Pending the first complete census pass.")
@@ -530,6 +568,7 @@ def glossary():
         )),
         ("Colors and training", (
             ("Green / Orange / Dash", "Green beats the reference, orange trails, and ties stay neutral. A dash indicates an unavailable value."),
+            ("Lower tables", "Cyan intensity shows the group direction hit rate. Magenta marks down moves and negative bias. Bright cyan marks up moves and positive bias. Blue marks the MAE baseline. Bold counts mark the most frequent move within each price band."),
             ("Close MAE / Skill", "Close errors use the last-known-close baseline. Skill compares with zero."),
             ("Direction references", "Colored balanced scores compare with always-flat on the same rows. Large-move direction compares with a 50% up/down guess."),
             ("Activity and speed references", "Activity MAE compares with the previous development report when field counts match. Training loss and speed compare with the median of up to 25 earlier log entries."),
@@ -687,6 +726,7 @@ def main():
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--maximize", action="store_true")
+    parser.add_argument("--color", action="store_true", help="Enable color in this interactive panel even if NO_COLOR is set")
     args = parser.parse_args()
     if not args.run.is_dir():
         parser.error("--run must be an existing runtime directory")
@@ -697,7 +737,11 @@ def main():
     vt = sys.stdout.isatty() and not args.once and enable_virtual_terminal()
     if vt and os.environ.get("TERM") in ("dumb", "unknown"):
         os.environ["TERM"] = "xterm-256color"
-    console = Console(legacy_windows=False if vt or args.once else None, force_terminal=False if args.once else None)
+    interactive = sys.stdout.isatty() and not args.once
+    console = Console(legacy_windows=False if vt or args.once else None,
+                      force_terminal=False if not interactive else None,
+                      color_system="256" if vt else "auto" if interactive else None,
+                      no_color=False if args.color and interactive else None)
     reader = Reader(args.run)
 
     def frame(snapshot, scrollable=False):
@@ -732,7 +776,8 @@ def main():
                 if refresh and (frames == 1 or frames % 10 == 0):
                     receipt = dict(pid=os.getpid(), updated=time.time(), frames=frames,
                                    virtual_terminal=vt, alternate_screen=vt, scrollable=bool(navigation),
-                                   columns=console.width, rows=console.height, scroll_offset=viewport.offset)
+                                   columns=console.width, rows=console.height, scroll_offset=viewport.offset,
+                                   color_system=console.color_system, no_color=console.no_color)
                     (args.run / "forecast-panel-status.json").write_text(json.dumps(receipt), encoding="utf-8")
                 time.sleep(.06 if navigation else 1)
     except KeyboardInterrupt:
