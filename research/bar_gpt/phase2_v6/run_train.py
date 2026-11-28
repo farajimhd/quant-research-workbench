@@ -12,10 +12,38 @@ from ..phase2_v5 import run_train as v5
 from .data import BarSession
 from .model import BarForecast, CachedGradients, CachedEvaluation
 from ..phase2_v5.unique_data import UniqueRelease
+from ..v5.wandb_identity_v1 import signature
+
+
+LAPTOP_RUNTIME = Path("C:/TradingML/runtimes")
+WORKSTATION_RUNTIME = Path("D:/TradingML/runtimes")
+PROJECT = "bargpt-phase2"
 
 
 def read(path):
     return json.loads(path.read_text())
+
+
+def laptop_dependencies(args):
+    """Rebind operational paths while retaining the certified checkpoint contract."""
+    for key in ("teacher", "calibration", "unique_release"):
+        original = getattr(args, key)
+        local = LAPTOP_RUNTIME / original.relative_to(WORKSTATION_RUNTIME)
+        if not local.is_file():
+            raise FileNotFoundError(f"Missing copied Phase 2 dependency: {local}")
+        setattr(args, key, local)
+
+
+def move_reporter_identity(output, config):
+    """Preserve the W&B ID and use the laptop run directory for the writer lease."""
+    path = output / "wandb-identity.json"
+    identity = read(path)
+    original = WORKSTATION_RUNTIME / output.relative_to(LAPTOP_RUNTIME)
+    if (identity["project"] != PROJECT or identity["signature"] != signature(config)
+            or Path(identity["root"]).resolve() not in (original.resolve(), output)):
+        raise ValueError("Laptop resume requires the original experiment's W&B identity")
+    if Path(identity["root"]).resolve() != output:
+        v5.write_json(path, dict(identity, root=str(output)))
 
 
 def replay(args, trial_root, trial, parent, teacher, units, legacy, prior_optimizer, model, optimizer):
@@ -49,10 +77,15 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--source-revision", required=True)
+    cli.add_argument("--laptop-resume", action="store_true",
+                     help="Restore the original run from its verified C: copies on ROG835")
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--transfer-profile", type=Path)
     mode.add_argument("--resume", action="store_true")
     opt = cli.parse_args()
+    if opt.laptop_resume and not opt.resume:
+        cli.error("--laptop-resume requires --resume")
+    opt.output = opt.output.resolve()
     # On subsequent launches use the pinned run manifest and local V6 checkpoint.
     # The earlier V5 checkpoint and short profile are only needed at initialization.
     if opt.resume:
@@ -65,12 +98,28 @@ def main():
     args = argparse.Namespace(**spec["arguments"])
     for key in ("teacher", "calibration", "unique_release"):
         setattr(args, key, Path(getattr(args, key)))
+    desktop_paths = [
+        r"c:\windows\system32\applicationframehost.exe",
+        r"c:\windows\immersivecontrolpanel\systemsettings.exe",
+    ]
+    admission = {}
+    if opt.laptop_resume:
+        laptop_dependencies(args)
+        desktop_paths.append(str(Path(os.environ["LOCALAPPDATA"]) /
+                                 "Programs/Microsoft VS Code/Code.exe").lower())
+        admission = dict(
+            runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24,
+            disk_reserve_gib=40, desktop_names=("lockapp.exe", "nvidia overlay.exe",
+                                               "rtkuwp_rs5.exe", "chrome.exe",
+                                               "notepad.exe", "xboxidp.exe"),
+        )
     args.loss_weights = v5.LossWeights(**spec["contract"]["loss_weights"])
     args.source_revision, args.output = opt.source_revision, opt.output
     args.resume = opt.output / "checkpoint_last.pt" if opt.resume else None
-    v5.preflight(args, desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
-                                      r"c:\windows\immersivecontrolpanel\systemsettings.exe"))
+    v5.preflight(args, desktop_paths=desktop_paths, **admission)
     with v5.lease(args.output):
+        if opt.laptop_resume and torch.cuda.mem_get_info()[0] < 16 * 2**30:
+            raise RuntimeError("Laptop resume requires 16 GiB free GPU memory")
         torch.set_num_threads(1)
         torch.set_float32_matmul_precision("highest")
         torch.manual_seed(51771)
@@ -121,10 +170,13 @@ def main():
                       arguments=vars(args), wandb_upload_files=False,
                       training_sample_hash=v5.digest(training_rows["path"].to_list()))
         config = json.loads(json.dumps(config, default=str))
+        if opt.laptop_resume:
+            move_reporter_identity(args.output, config)
+            config["execution_host"] = "ROG835"
         v5.write_json(args.output / "manifest.json", config)
         v5.load_env_files(v5.discover_env_files(Path.cwd()), verbose=False)
         os.environ.setdefault("WANDB_ENTITY","mehdifaraji")
-        reporter = v5.Reporter(args.output, config, mode="online", project="bargpt-phase2", upload_files=False)
+        reporter = v5.Reporter(args.output, config, mode="online", project=PROJECT, upload_files=False)
         try:
             v5.write_json(args.output / "manifest.json", config)
             reporter.update(epoch=saved["pass_index"]+1, epochs=args.passes, step=saved["step"],

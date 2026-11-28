@@ -9,3 +9,21 @@ From the immutable workstation snapshot run `python -B -m research.bar_gpt.phase
 ## Full training
 
 Use `python -B -m research.bar_gpt.phase2_v6.run_train --output <new-runtime> --source-revision <full-commit> --transfer-profile <transfer-cache-profile>`. The launcher replays the profiled transfer, verifies the development metrics, then starts twenty complete passes from the recovered weights and AdamW moments. The step, traversal and pass-local cosine schedule start at the first origin of pass one. For recovery use the same output and revision with `--resume` in place of `--transfer-profile`. Rolling checkpoints contain model, optimizer, RNG, cursor and scheduler position. The V5 forecast panel supports the V6 run directory.
+
+## Laptop handoff
+
+Stop the workstation writer and verify its final checkpoint proof before copying the run.
+Keep the run manifest, checkpoint and proof, W&B identity, metric journal and validation
+reports together. Copy the teacher checkpoint and proof, calibration and sealed unique
+release under their original relative paths in `C:/TradingML/runtimes`.
+
+From a hash-verified deployment snapshot on ROG835, continue with
+
+```powershell
+python -B -u -m research.bar_gpt.phase2_v6.run_train --output C:/TradingML/runtimes/bar_gpt/phase2-v6-bar-cache-full20-01 --source-revision <deployed-commit> --resume --laptop-resume
+```
+
+The laptop profile rebinds the data and W&B writer paths. It checks the original
+teacher, release, optimizer and traversal contract before the first update. It
+requires at least 24 GiB available RAM, 40 GiB free runtime disk and 16 GiB free
+GPU memory. Local W&B credentials are required to continue the existing run.
