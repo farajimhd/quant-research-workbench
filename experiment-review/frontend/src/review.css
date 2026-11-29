@@ -72,6 +72,9 @@
 .review-stack > header { display:flex; align-items:center; gap:9px; padding:6px 10px; border-bottom:1px solid var(--border); font-weight:600; }
 .review-stack > header button { margin-left:auto; }
 .review-stack .review-panel-body { height:auto; max-height:490px; }
+.review-stack #review-panel-tickers { max-height:none; }
+.review-stack .review-ticker-table { max-height:340px; }
+.review-stack #review-panel-origin-chart { max-height:none; }
 @media (max-width:580px) {
   .experiment-shell { padding-inline:10px; }
   .review-top { align-items:flex-start; padding-block:8px; }
