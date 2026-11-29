@@ -4,6 +4,7 @@ import { Activity, BarChart3, ChartNoAxesCombined, FlaskConical, FolderOpen, Lay
 import { WorkspaceWindow, type WorkspaceWindowLayout } from "../shared/components/WorkspaceCanvas";
 import { APP_THEMES, applyThemeDefinition, type AppThemeId } from "../shared/theme";
 import { Breakdown, Comparison, Curves, Evidence, RunLogs, type Bucket } from "./Panels";
+import { RunPicker, RunProgress } from "./RunControls";
 import { integer, number, useLocal, useRead, type Evaluation, type Report, type Run } from "./data";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/public-sans/wght.css";
@@ -26,13 +27,14 @@ function App() {
   const [theme, setTheme] = useLocal<AppThemeId>("experiment-review:theme","light");
   const [scale, setScale] = useLocal("experiment-review:scale",1);
   const [opened, setOpened] = useLocal<Id[]>("experiment-review:open",defaults);
+  const [progressOpen, setProgressOpen] = useLocal("experiment-review:progress-open",true);
   const [layouts, setLayouts] = useLocal<Partial<Record<Id, WorkspaceWindowLayout>>>("experiment-review:layout",{});
   const [runId, setRun] = useLocal("experiment-review:run","");
   const [reportId, setReport] = useState("");
   const [horizon, setHorizon] = useLocal("experiment-review:horizon","1s/h01");
   const [bucket, setBucket] = useState<Bucket|null>(null);
   const [add, setAdd] = useState("");
-  const [focus, setFocus] = useState<Id>();
+  const [focus, setFocus] = useState<Id | "progress">();
   const [width, setWidth] = useState(0);
   const canvas = useRef<HTMLDivElement>(null);
   const runQuery = useRead<Run[]>("/api/runs",4000);
@@ -89,9 +91,10 @@ function App() {
   const hidden = (Object.keys(CATALOG) as Id[]).filter(id=>!opened.includes(id));
   const renderPanel = (id: Id) => {
     if (id==="runs") return <div className="review-run-list">
-      {runs.map(r => <button key={r.id} type="button" className={r.id===run?.id ? "selected" : ""} aria-pressed={r.id===run?.id} onClick={()=>selectRun(r.id)}>
+      {runs.slice(0,12).map(r => <button key={r.id} type="button" className={r.id===run?.id ? "selected" : ""} aria-pressed={r.id===run?.id} onClick={()=>selectRun(r.id)}>
         <b>{r.name}</b><span><i className={`review-dot ${r.state}`} />{r.state} · step {integer(r.step)}</span>
       </button>)}
+      {runs.length>12 && <p className="review-muted">Browse experiments to search all {integer(runs.length)} runs.</p>}
       {!runs.length && <p className="review-empty">{runQuery.error ?? "Looking for experiment artifacts in the configured local folders."}</p>}
     </div>;
     if (!run) return <p className="review-empty">Select an indexed run.</p>;
@@ -121,32 +124,27 @@ function App() {
         </select></label>
       </div>
     </header>
-    <div className="review-toolbar">
-      <label>Run <select aria-label="Run" value={run?.id ?? ""} onChange={e=>selectRun(e.target.value)}>
-        {!runs.length && <option value="">Waiting for local runs</option>}
-        {runs.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
-      </select></label>
+    <section className="review-toolbar" aria-label="Workspace controls">
+      <RunPicker runs={runs} current={run} onSelect={selectRun}/>
+      <div className="review-toolbar-actions">
       <label className="review-add"><Plus size={15}/><select aria-label="Add panel" value={add} onChange={e=>{
-        const id=e.target.value as Id;setAdd("");if(id){setOpened(v=>v.includes(id)?v:[...v,id]);setFocus(id);}
+        const id=e.target.value as Id | "progress";setAdd("");
+        if(id==="progress")setProgressOpen(true);
+        else if(id)setOpened(v=>v.includes(id)?v:[...v,id]);
+        if(id)setFocus(id);
       }}>
-        <option value="">Add panel</option>{hidden.map(id=><option key={id} value={id}>{CATALOG[id].title}</option>)}
+        <option value="">Add panel</option>{!progressOpen && <option value="progress">Run progress</option>}
+        {hidden.map(id=><option key={id} value={id}>{CATALOG[id].title}</option>)}
       </select></label>
-      <button className="button secondary compact" onClick={()=>{setOpened(defaults);setLayouts({});setAdd("");}}>
+      <button className="button secondary compact review-reset" onClick={()=>{setOpened(defaults);setProgressOpen(true);setLayouts({});setAdd("");}}>
         <RotateCcw size={14}/> Reset layout</button>
-    </div>
+      </div>
+    </section>
     {runQuery.error && <p role="status" className="review-error">Backend unavailable. Showing the last loaded results.</p>}
     {run && run.indexed < run.journal_bytes - 1000000 && <p className="review-muted" role="status">
       Indexing chart history · {number(100*run.indexed/run.journal_bytes,1)}% read. Saved evaluations are available now.
     </p>}
-    {run && <section className="review-status" aria-label="Run status">
-      <div><span>Status</span><b><i className={`review-dot ${run.state}`}/>{run.state}</b></div>
-      <div><span>Optimizer step</span><b>{integer(run.step)}</b></div>
-      <div><span>Saved step</span><b>{integer(run.saved)}</b></div>
-      <div><span>Pass</span><b>{integer(run.pass_index)} / {integer(run.passes)}</b></div>
-      <div><span>Throughput</span><b>{number(run.rate,0)} <small>origins/s</small></b></div>
-      <div><span>Pass progress</span><b>{run.fraction==null ? "—" : number(100*run.fraction,1)+"%"}</b></div>
-      <div><span>Pass ETA</span><b>{run.pass_eta==null ? "—" : `${Math.floor(run.pass_eta/3600)}h ${Math.floor(run.pass_eta/60)%60}m`}</b></div>
-    </section>}
+    {progressOpen && <RunProgress run={run} onClose={()=>setProgressOpen(false)}/>}
     <div className={`review-canvas ${compact?"review-compact":""}`} ref={canvas}
       style={compact ? undefined : { minHeight: fullscreen ? 650 : extent }}>
       {opened.map(id=>{

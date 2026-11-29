@@ -44,3 +44,40 @@ def test_reports_and_optional_details_stay_in_run(tmp_path):
     assert not store.detail(identity, "forecasts")["available"]
     with pytest.raises(KeyError):
         store.report(identity, "../evaluation-heldout.json")
+
+
+def test_progress_uses_current_validation_cycle(tmp_path):
+    import time
+
+    run = tmp_path / "example"
+    run.mkdir()
+    (run / "experiment.json").write_text("{}")
+    (run / "manifest.json").write_text(json.dumps({"arguments":{"validation_every":10},"model":{
+        "data":{"split_counts":[{"split":1,"sessions":4,"eligible":100}]}}}))
+    (run / "validation-final.json").write_text(json.dumps({"data_pass":1,"step":10,"origins_per_second":25}))
+    progress = {"state":"running","stage":"training","epoch":2,"epochs":5,"step":14,
+                "updated":time.time(),"pass_origins_total":1000,"pass_origins_done":400,
+                "windows_per_second":50,"validation_sessions":4,"validation_done":100}
+    path = run / "progress.json"
+    path.write_text(json.dumps(progress))
+    store = Store(tmp_path / "index.sqlite", (tmp_path,))
+    store.refresh()
+    identity = store.summaries()[0]["id"]
+    initial = store.status(identity)
+    assert initial["overall"] == pytest.approx(.28)
+    assert initial["pass_eta"] == 12
+    assert initial["run_eta"] == 72
+    assert initial["next_step"] == 20
+    assert initial["eval_eta"] == 4
+    assert initial["validation_state"] == "pending"
+
+    progress["stage"] = "full validation"
+    path.write_text(json.dumps(progress))
+    assert store.status(identity)["validation_done"] is None
+    progress.update(validation_sessions=2, validation_done=50)
+    path.write_text(json.dumps(progress))
+    assert store.status(identity)["validation_done"] == 2
+
+    progress["updated"] -= 60
+    path.write_text(json.dumps(progress))
+    assert store.status(identity)["pass_eta"] is None

@@ -56,6 +56,8 @@ class Handler(SimpleHTTPRequestHandler):
                 args = parse_qs(url.query)
                 if route == "metrics":
                     data = self.store.keys(run)
+                elif route == "status":
+                    data = self.store.status(run)
                 elif route == "series":
                     data = self.store.points(run,args["key"][0])
                 elif route == "recent":

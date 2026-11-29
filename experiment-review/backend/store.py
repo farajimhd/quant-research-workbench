@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
 import re
 import sqlite3
+from statistics import median
 from threading import Lock
 import time
 
@@ -27,6 +29,14 @@ def get_json(path, limit=READ_LIMIT):
         return obj if isinstance(obj, dict) else {}
     except (OSError, UnicodeError, ValueError):
         return {}
+
+
+@lru_cache(maxsize=64)
+def report_status(path, stamp):
+    report = get_json(path)
+    return {key: report.get(key) for key in
+            ("step", "data_pass", "origins", "sessions", "loss", "origins_per_second", "seconds")}
+
 
 
 def finite(value):
@@ -90,6 +100,7 @@ class Store:
         self.roots = tuple(root.resolve() for root in roots)
         self.lock = Lock()
         self.runs = {}
+        self.validation_counters = {}
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -218,6 +229,76 @@ class Store:
         if not data:
             raise KeyError(name)
         return data
+
+    def status(self, run):
+        folder = self.folder(run)
+        progress = get_json(artifact(folder, "progress.json"))
+        manifest = get_json(artifact(folder, "manifest.json"))
+        checkpoint = get_json(artifact(folder, "checkpoint_last.proof.json"))
+        reports = {}
+        for scope, name in (("development", "development-latest.json"), ("validation", "validation-final.json")):
+            path = artifact(folder, name)
+            try:
+                reports[scope] = report_status(path, path.stat().st_mtime_ns)
+            except FileNotFoundError:
+                continue
+        step, epoch, epochs, updated = (progress.get(key) for key in ("step", "epoch", "epochs", "updated"))
+        stage = progress.get("stage")
+        active = progress.get("state") == "running" and finite(updated) and time.time() - updated <= 45
+        total, done = (progress.get(key) for key in ("pass_origins_total", "pass_origins_done"))
+        left = max(0, total - done) if finite(total) and total > 0 and finite(done) else None
+        fraction = done / total if left is not None else progress.get("pass_fraction")
+        full = ((epoch - 1 + fraction) / epochs
+                if all(map(finite, (epoch, epochs, fraction))) and epochs > 0 else None)
+        if progress.get("state") == "complete":
+            full = fraction = 1.0
+        rates = [rate for index, rate in self.recent(run, "train/origins_per_second")[:25]
+                 if finite(step) and 0 <= step - index <= 1000 and rate > 0]
+        live = progress.get("windows_per_second")
+        typical = median(rates) if len(rates) >= 5 else live
+
+        def eta(count, rate):
+            return count / rate if active and finite(count) and finite(rate) and rate > 0 else None
+
+        remaining = left + total * max(0, epochs - epoch) if left is not None and finite(epoch) and finite(epochs) else None
+        cadence = (manifest.get("arguments") or {}).get("validation_every")
+        next_step = ((step // cadence) + 1) * cadence if active and finite(step) and finite(cadence) and cadence > 0 else None
+        origin_rows = self.recent(run, "train/origins")[:25] if next_step is not None else []
+        dev_eta = None
+        if len(origin_rows) >= 5 and 0 <= step - origin_rows[0][0] <= 1000:
+            latest, oldest = origin_rows[0], origin_rows[-1]
+            if latest[0] > oldest[0] and latest[1] >= oldest[1]:
+                dev_eta = eta((next_step-step) * (latest[1]-oldest[1]) / (latest[0]-oldest[0]), typical)
+
+        latest = max(reports.items(), key=lambda item: item[1].get("step") or -1, default=(None, {}))
+        final = reports.get("validation", {})
+        model = manifest.get("model")
+        data = (model.get("data") or {}) if isinstance(model, dict) else {}
+        split = [row for row in data.get("split_counts", []) if row.get("split") == 1]
+        n_sessions = sum(row.get("sessions",0) for row in split) if split else final.get("sessions")
+        n_origins = sum(row.get("eligible",0) for row in split) if split else final.get("origins")
+        counter = (progress.get("validation_sessions"), progress.get("validation_done"))
+        cycle = (epoch, step) if active and stage == "full validation" else None
+        with self.lock:
+            previous_cycle, previous_counter, confirmed = self.validation_counters.get(run, (None, None, None))
+            if cycle != previous_cycle:
+                confirmed = None
+            if cycle and previous_counter is not None and counter != previous_counter:
+                confirmed = counter[0]
+            self.validation_counters[run] = (cycle, counter, confirmed)
+        val_state = "complete" if finite(epoch) and final.get("data_pass") == epoch else "running" if cycle else "pending"
+        result = dict(
+            overall=full, pass_fraction=fraction, pass_total=total, pass_done=done, origins_left=left,
+            pass_eta=eta(left,typical), live_eta=eta(left,live), run_eta=eta(remaining,typical),
+            train_live=live, train_median=median(rates) if len(rates)>=5 else None,
+            loss=progress.get("loss"), lr=progress.get("learning_rate"), gpu=progress.get("gpu_util"),
+            gpu_mib=progress.get("gpu_memory_mib"), power=progress.get("gpu_power_w"),
+            next_step=next_step, next_eta=dev_eta, saved=checkpoint.get("step"), updated=updated,
+            eval_scope=latest[0], evaluation=latest[1], eval_eta=eta(n_origins,latest[1].get("origins_per_second")),
+            validation_state=val_state, validation_sessions=n_sessions,
+            validation_done=confirmed if val_state=="running" else None,
+        )
+        return result
 
     def detail(self, run, kind):
         data = get_json(artifact(self.folder(run), DETAIL_NAMES[kind]))

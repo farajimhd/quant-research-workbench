@@ -56,3 +56,10 @@ evaluation to open its report. The BarGPT breakdown supports the legacy and V2
 move schemas. Click a heatmap cell to carry its bucket into the detail panels.
 A reduced chart series preserves min/max points from each bucket to retain
 spikes. The Logs and Provenance panel shows the most recent indexed points.
+
+The experiment browser searches across the local catalog and filters by family
+and status. Run Progress opens above the canvas by default and can be restored
+from Add panel. It uses the run heartbeat, checkpoint proof and evaluation
+reports to show coverage and timing. Runs publish optional pass coverage in
+`pass_origins_done` and `pass_origins_total`, and optional full-validation
+coverage in the manifest's `model.data.split_counts`.
