@@ -67,7 +67,9 @@ class Handler(SimpleHTTPRequestHandler):
                 elif route == "report":
                     data = self.store.report(run,args["name"][0])
                 elif route in ("tickers","forecasts"):
-                    data = self.store.detail(run,route)
+                    filters = {key: args[key][0] for key in ("scope", "horizon") if key in args}
+                    filters.update({key: int(args[key][0]) for key in ("step", "price", "move") if key in args})
+                    data = self.store.detail(run,route,**filters)
                 else:
                     raise KeyError(route)
             else:

@@ -190,6 +190,7 @@ class MoveMetrics:
         error_bin = ((absolute.clamp_min(2.**-16).log2() + 16) * 3).floor().long().clamp(0, self.error_bins-1)
         self.hist.scatter_add_(-1, (group * self.error_bins + error_bin.T) * 4 + rows % 4,
                                keep.T.long())
+        return group, fields, actual_delta
 
     def result(self):
         totals = self.totals.view(self.field_count, SLOTS, self.price_count, self.move_count, self.stripes).sum(-1).cpu().numpy()

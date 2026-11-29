@@ -223,12 +223,14 @@ class ForecastEvaluation(GraphInputs):
 
     def compute(self, inputs, logs, valid, raw, last, last_valid, *anchors):
         out = predict(self.model, self.teacher, inputs, self.args)
-        self.stats.add(out, valid, (raw, last, last_valid))
+        detail = self.stats.add(out, valid, (raw, last, last_valid))
         if self.args.loss_weights:
-            return forecast_objective(self.teacher, out, logs, valid, self.args.loss_weights, anchors,
-                                      return_original=True)
-        loss = objective(self.teacher, out, logs, valid)
-        return loss, loss
+            losses = forecast_objective(self.teacher, out, logs, valid, self.args.loss_weights, anchors,
+                                        return_original=True)
+        else:
+            loss = objective(self.teacher, out, logs, valid)
+            losses = loss, loss
+        return (*losses, detail) if getattr(self.args, "forecast_evidence", False) else losses
 
     def bucket(self, n):
         return min(self.args.batch_size, ((n + 2047) // 2048) * 2048) if n >= 512 else n
@@ -255,8 +257,13 @@ class ForecastEvaluation(GraphInputs):
 
 
 @torch.no_grad()
-def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None, *, session_type=DeviceSession, split=1):
+def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None, *,
+             session_type=DeviceSession, split=1, evidence_scope=None, evidence_step=None):
     evaluation = evaluation if evaluation is not None else ForecastEvaluation(model, teacher, args)
+    collector = None
+    if evidence_scope and getattr(args, "forecast_evidence", False):
+        from .evidence import Evidence
+        collector = Evidence(units, "cuda")
     evaluation.stats.reset()
     count = 0
     total_loss = torch.zeros((),device="cuda",dtype=torch.float64)
@@ -266,21 +273,28 @@ def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None,
     missing = Counter()
     evaluated_sessions = 0
     try:
-        for number, (_, source, device) in enumerate(batches):
+        for number, (index, source, device) in enumerate(batches):
             if (args.output/"STOP").exists() or (args.output.parent/"STOP").exists():
                 return None
             if not len(source.origins):
                 continue
             evaluated_sessions += 1
             missing.update(dict(zip(NAMES,device.missing)))
+            if collector is not None:
+                collector.start()
             for ids in torch.arange(len(source.origins), device="cuda").split(args.batch_size):
                 inputs, logs, valid, evidence = device.batch(ids, metrics=True, window_buffer=evaluation.window_buffer(len(ids)))
                 anchors = device.forecast_anchors(ids) if args.loss_weights and args.loss_weights.uses_anchor else ()
-                loss, original = evaluation(inputs, logs, valid, evidence, anchors)
+                evaluated = evaluation(inputs, logs, valid, evidence, anchors)
+                loss, original = evaluated[:2]
+                if collector is not None:
+                    collector.add(evaluated[2], len(ids))
                 total_loss += loss.double()*len(ids)
                 if args.loss_weights:
                     reference_loss += original.double()*len(ids)
                 count += len(ids)
+            if collector is not None:
+                collector.finish(index, source)
             if reporter and number % 8 == 0:
                 elapsed = time.perf_counter()-started
                 reporter.update(validation_done=count, validation_sessions=number+1,
@@ -295,6 +309,10 @@ def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None,
     result = evaluation.stats.result()
     if result["nonfinite"]:
         raise FloatingPointError("Nonfinite forecast during validation")
+    if collector is not None:
+        publishing = time.perf_counter()
+        collector.publish(args.output, evidence_step, evidence_scope)
+        result["evidence_publish_seconds"] = time.perf_counter() - publishing
     elapsed = time.perf_counter()-started
     if args.loss_weights:
         result["original_objective_loss"] = float(reference_loss)/count
@@ -428,7 +446,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                 if reporter and step >= next_validation:
                     reporter.update(stage="development validation")
                     report = evaluate(units, model, teacher, args, args.eval_sessions, reporter, evaluation,
-                                      session_type=session_type)
+                                      session_type=session_type, evidence_scope="development", evidence_step=step)
                     if report is None:
                         checkpoint()
                         return "stopped"
@@ -469,7 +487,8 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
         raise ValueError(f"Eligible training origins differ: {pass_origins} vs {expected_eligible}")
     reporter.update(stage="full validation", epoch=pass_index+1, epochs=args.passes,
                     pass_fraction=1., pass_origins_done=candidates, pass_origins_total=pass_total)
-    report = evaluate(units, model, teacher, args, 0, reporter, evaluation, session_type=session_type)
+    report = evaluate(units, model, teacher, args, 0, reporter, evaluation, session_type=session_type,
+                      evidence_scope="validation", evidence_step=step)
     if report is None:
         return "stopped"
     result = dict(step=step, data_pass=pass_index+1, **report)
@@ -482,7 +501,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
     if training_sample is not None:
         reporter.update(stage="training sample evaluation")
         sampled = evaluate(training_sample, model, teacher, args, 0, evaluation=evaluation,
-                           session_type=session_type, split=0)
+                           session_type=session_type, split=0, evidence_scope="training", evidence_step=step)
         if sampled is None:
             return "stopped"
         sampled.update(step=step, data_pass=pass_index+1, full_split=False,

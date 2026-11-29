@@ -108,28 +108,39 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
 
 export function Evidence({ base, kind, report, horizon, bucket }: { base: string; kind: "tickers" | "forecasts";
   report?: Evaluation; horizon: string; bucket: Bucket | null }) {
-  const endpoint = useRead<Detail>(base ? base + "/" + kind : null);
+  const filters = new URLSearchParams({ horizon });
+  if (report?.step !== undefined) {
+    filters.set("step", String(report.step));
+    filters.set("scope", report.scope);
+  }
+  if (bucket) {
+    filters.set("price", String(bucket.price));
+    filters.set("move", String(bucket.move));
+  }
+  const endpoint = useRead<Detail>(base ? base + "/" + kind + "?" + filters : null,10000);
   const [ticker, setTicker] = useLocal("experiment-review:"+kind+":ticker","");
   const [sort, setSort] = useLocal("experiment-review:"+kind+":sort","error_sum");
   const data = endpoint.data;
-  const rows = useMemo(() => (data?.rows ?? []).filter(r => {
-    const tickerValue = String(r.ticker ?? "");
-    return (!ticker || tickerValue.toUpperCase().includes(ticker.toUpperCase())) &&
-      (r.horizon == null || r.horizon === horizon) && (r.step == null || r.step === report?.step) &&
-      (r.scope == null || r.scope === report?.scope) &&
-      (!bucket || (r.price_band === bucket.price && r.move_bin === bucket.move));
-  }).sort((a,b) => Number(b[sort] ?? -Infinity)-Number(a[sort] ?? -Infinity)),
-  [data, ticker, horizon, report?.step, report?.scope, bucket, sort]);
+  const rows = useMemo(() => {
+    const term = ticker.trim().toUpperCase();
+    const rank = kind === "tickers" ? sort : "abs_error";
+    return (data?.rows ?? []).filter(r => [r.ticker,r.instrument_key].some(
+      key => String(key ?? "").toUpperCase().includes(term),
+    )).sort((a,b) => Number(b[rank] ?? -Infinity)-Number(a[rank] ?? -Infinity));
+  },[data, ticker, sort, kind]);
   const headings = kind==="tickers"
     ? [["ticker","Ticker"],["count","Pairs"],["mae","MAE $"],["baseline_mae","Base $"],["direction_pct","Dir %"],["signed_bias","Bias $"],["error_sum","Total error $"]]
     : [["ticker","Ticker"],["origin_at","Origin"],["target_at","Target close"],["elapsed_seconds","Elapsed s"],["last_close","Last $"],["actual_close","Actual $"],["forecast_close","Forecast $"],["abs_error","Error $"]];
   if (!data?.available) return <p className="review-empty">{endpoint.error ?? (data
-    ? `This run has no saved ${kind === "tickers" ? "per-ticker evaluation" : "forecast examples"}. Per-run summaries cannot recover individual predictions.`
+    ? `No saved ${kind === "tickers" ? "per-ticker metrics" : "forecast examples"} for this evaluation. Select a newer evaluation with saved detail.`
     : "Checking local artifacts…")}</p>;
-  return <><div className="review-panel-controls"><label>Ticker <input value={ticker} onChange={e=>setTicker(e.target.value)} placeholder="Search symbol" /></label>
+  return <><div className="review-panel-controls"><label>Ticker <input type="search" value={ticker} onChange={e=>setTicker(e.target.value)} placeholder="Search symbol or instrument key" /></label>
     {kind === "tickers" && <label>Rank by <select value={sort} onChange={e=>setSort(e.target.value)}><option value="error_sum">Total error</option><option value="mae">MAE</option><option value="count">Pairs</option></select></label>}
     <span>{integer(rows.length)} matching rows{data.truncated ? " · artifact preview limit" : ""}</span>
-  </div><div className="review-table-scroll"><table className="review-table"><thead><tr>{headings.map(([key,label])=><th key={key}>{label}</th>)}</tr></thead>
+  </div>{kind==="forecasts" && data.schema==="bargpt-forecast-evidence-v1" && <p className="review-muted">
+    Sampled forecast errors and extreme moves from the selected evaluation.
+  </p>}{rows.length===0 && <p className="review-empty">No rows match the current filters.</p>}
+  <div className="review-table-scroll"><table className="review-table"><thead><tr>{headings.map(([key,label])=><th key={key}>{label}</th>)}</tr></thead>
     <tbody>{rows.slice(0,200).map((r,i)=><tr key={i}>{headings.map(([key])=><td key={key}>{typeof r[key]==="number" ? number(r[key] as number,4) : r[key] ?? "—"}</td>)}</tr>)}</tbody>
   </table></div>{rows.length>200 && <p className="review-muted">Showing the first 200 rows. Refine the filters to inspect additional records.</p>}</>;
 }

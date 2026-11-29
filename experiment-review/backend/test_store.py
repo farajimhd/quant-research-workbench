@@ -46,6 +46,30 @@ def test_reports_and_optional_details_stay_in_run(tmp_path):
         store.report(identity, "../evaluation-heldout.json")
 
 
+def test_scoped_detail_never_uses_a_different_checkpoint_or_combines_buckets(tmp_path):
+    run = tmp_path / "example"
+    run.mkdir()
+    (run / "experiment.json").write_text("{}")
+    evidence = run / "ticker-metrics-development.json"
+    evidence.write_text(json.dumps({"step":7, "scope":"development", "rows":[
+        {"ticker":"A", "horizon":"1s/h01", "count":4},
+        {"ticker":"A", "horizon":"1s/h01", "count":2, "price_band":1, "move_bin":2},
+        {"ticker":"A", "horizon":"1m/h01", "count":3},
+    ]}))
+    store = Store(tmp_path / "index.sqlite", (tmp_path,))
+    store.refresh()
+    identity = store.summaries()[0]["id"]
+    def detail(**filters):
+        return store.detail(identity, "tickers", horizon="1s/h01", **filters)
+
+    assert [row["count"] for row in detail(scope="development", step=7)["rows"]] == [4]
+    assert [row["count"] for row in detail(scope="development", step=7, price=1, move=2)["rows"]] == [2]
+    assert not detail(scope="development", step=6)["available"]
+    assert not detail(scope="validation", step=7)["available"]
+    assert detail(scope="development", step=7, price=0, move=2)["available"]
+    assert not detail(scope="development", step=7, price=0, move=2)["rows"]
+
+
 def test_progress_uses_current_validation_cycle(tmp_path):
     import time
 

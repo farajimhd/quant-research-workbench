@@ -83,7 +83,7 @@ def file_hash(path):
     return h.hexdigest()
 
 
-def write_json(path, value):
+def write_json(path, value, *, compact=False):
     """Atomically publish JSON, tolerating brief Windows/SMB reader locks.
 
     Never delete the destination to force publication: readers must see either
@@ -93,7 +93,8 @@ def write_json(path, value):
     """
     path = Path(path)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, sort_keys=True, indent=2), encoding="utf-8")
+    formatting = dict(separators=(",", ":"), allow_nan=False) if compact else dict(sort_keys=True, indent=2)
+    temporary.write_text(json.dumps(value, **formatting), encoding="utf-8")
     deadline = time.monotonic() + 10
     while True:
         try:

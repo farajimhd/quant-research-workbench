@@ -61,8 +61,8 @@ class Metrics:
         self.signed_moves.scatter_add_(-1, move_group.T.expand_as(trade_fields), trade_fields)
         price_index = (price_group * 3 + sign + 1).T
         self.price_groups.scatter_add_(-1, price_index.expand_as(trade_fields), trade_fields)
-        if self.fine_moves:
-            self.fine_moves.add(p_close[..., 0], y_close[..., 0], anchor[..., 0], base[..., 0])
+        trade = (p_close[..., 0], y_close[..., 0], anchor[..., 0], base[..., 0])
+        move_detail = self.fine_moves.add(*trade) if self.fine_moves else ()
         pairs = torch.zeros_like(close_ok)
         start = 0
         for width in HORIZONS:
@@ -77,6 +77,7 @@ class Metrics:
         for j, (forecast, target, mask) in enumerate(tests):
             label = (torch.where(mask, target, 0).sign().long()+1)*3 + torch.where(mask, forecast, 0).sign().long()+1
             self.directions[j].scatter_add_(-1, label.permute(1, 2, 0), mask.permute(1, 2, 0).long())
+        return (*trade, *move_detail)
 
     def result(self):
         sums, counts = self.raw.cpu()

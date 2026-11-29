@@ -48,8 +48,14 @@ directly. Useful artifacts include the following.
 Detail rows can also carry `step`, `scope`, `horizon`, `price_band`, and
 `move_bin`. To participate in cross-tab filtering they must include the
 zero-based price band and move bin from the corresponding report schema.
-The existing run's aggregated logs cannot supply ticker-level forecasts
-retroactively. This service consumes saved detail artifacts when present.
+Phase 2 V6 retains the latest evidence per development, full-validation, and
+training-sample scope using `ticker-metrics-<scope>.json` and
+`forecast-examples-<scope>.json`. These files bind the entire document to the
+matching report step. Ticker totals cover every eligible trade-close pair in
+that evaluation. Forecast examples retain the largest errors and realized
+moves per batch and horizon. Older aggregate-only reports have no individual
+predictions. A verified `ticker-symbols.json` map can label the instrument
+keys with their original symbols; unresolved keys remain searchable.
 
 Choose a run, select a metric, then click near a curve point or pick a saved
 evaluation to open its report. The BarGPT breakdown supports the legacy and V2

@@ -9,7 +9,8 @@ export type Run = {
 export type Evaluation = { id: string; scope: string; step?: number; origins?: number; sessions?: number; loss?: number };
 export type Report = Record<string, number | string | null>;
 export type Points = [number, number][];
-export type Detail = { available: boolean; truncated: boolean; rows: Record<string, string | number | null>[] };
+export type Detail = { available: boolean; truncated: boolean; schema?: string;
+  rows: Record<string, string | number | null>[] };
 
 export function useLocal<T>(key: string, initial: T) {
   const [value, set] = useState<T>(() => {

@@ -14,6 +14,7 @@ import time
 
 REPORT_NAME = re.compile(r"^(development-latest|training-sample-latest|validation-(?:final|pass-[0-9]+|[0-9]+)|evaluation-[a-zA-Z0-9_-]+)\.json$")
 DETAIL_NAMES = {"tickers": "ticker-metrics.json", "forecasts": "forecast-examples.json"}
+DETAIL_SCOPES = ("training", "development", "validation")
 IDENTITY_FILES = ("experiment.json", "manifest.json", "progress.json")
 READ_LIMIT = 32 * 1024 * 1024
 TAIL_CHUNK = 24 * 1024 * 1024
@@ -36,6 +37,11 @@ def report_status(path, stamp):
     report = get_json(path)
     return {key: report.get(key) for key in
             ("step", "data_pass", "origins", "sessions", "loss", "origins_per_second", "seconds")}
+
+
+@lru_cache(maxsize=6)
+def detail_document(path, stamp, size):
+    return get_json(path)
 
 
 
@@ -300,11 +306,39 @@ class Store:
         )
         return result
 
-    def detail(self, run, kind):
-        data = get_json(artifact(self.folder(run), DETAIL_NAMES[kind]))
-        rows = data.get("rows")
-        return dict(available=isinstance(rows,list), rows=rows[:20000] if isinstance(rows,list) else [],
-                    schema=data.get("schema"), truncated=isinstance(rows,list) and len(rows)>20000)
+    def detail(self, run, kind, *, scope=None, step=None, horizon=None, price=None, move=None):
+        folder = self.folder(run)
+        name = DETAIL_NAMES[kind]
+        candidates = [name]
+        if scope in DETAIL_SCOPES:
+            candidates.insert(0, name.removesuffix(".json") + f"-{scope}.json")
+        for filename in candidates:
+            path = artifact(folder, filename)
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            data = detail_document(path, info.st_mtime_ns, info.st_size)
+            if (scope is not None and data.get("scope") not in (None, scope) or
+                    step is not None and data.get("step") not in (None, step)):
+                continue
+            rows = data.get("rows")
+            if not isinstance(rows, list):
+                continue
+            selected = []
+            for row in rows:
+                if (not isinstance(row, dict)
+                        or horizon is not None and row.get("horizon") not in (None, horizon)
+                        or scope is not None and row.get("scope") not in (None, scope)
+                        or step is not None and row.get("step") not in (None, step)
+                        or price is not None and row.get("price_band") != price
+                        or move is not None and row.get("move_bin") != move
+                        or filename != name and kind == "tickers" and price is None and "price_band" in row):
+                    continue
+                selected.append(row)
+            return dict(available=True, rows=selected[:20000], schema=data.get("schema"),
+                        truncated=len(selected)>20000)
+        return dict(available=False, rows=[], truncated=False)
 
     def keys(self, run):
         self.folder(run)
