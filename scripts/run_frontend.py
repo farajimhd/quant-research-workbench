@@ -42,9 +42,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--runtime-root",
         type=Path,
-        default=frontend_runtime_root(),
-        help="External frontend workspace (default: %(default)s).",
+        help="External frontend workspace.",
     )
+    parser.add_argument("--app", choices=("workbench", "experiment-review"), default="workbench")
     parser.add_argument(
         "--skip-install",
         action="store_true",
@@ -129,6 +129,21 @@ def _sync_directory_incrementally(source_root: Path, target_root: Path) -> int:
 
 def sync_frontend_incrementally(runtime_root: Path) -> int:
     """Mirror source changes without disturbing external dependencies or Vite state."""
+    if (runtime_root / ".experiment-review").is_file():
+        source = PROJECT_ROOT / "experiment-review" / "frontend"
+        changed = _sync_directory_incrementally(source / "src", runtime_root / "src")
+        for name in ("theme.ts", "styles.css", "components/WorkspaceCanvas.tsx", "components/WorkspaceCanvas.css"):
+            target = runtime_root / "shared" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            changed += int(_sync_file_if_changed(SOURCE_ROOT / "src" / "app" / name, target))
+        for name in ("package.json", "package-lock.json", "tsconfig.json"):
+            changed += int(_sync_file_if_changed(SOURCE_ROOT / name, runtime_root / name))
+        for name in ("index.html", "vite.config.ts"):
+            changed += int(_sync_file_if_changed(source / name, runtime_root / name))
+        (runtime_root / "scripts").mkdir(exist_ok=True)
+        changed += int(_sync_file_if_changed(SOURCE_ROOT / "scripts/assert_external_runtime.mjs",
+                                            runtime_root / "scripts/assert_external_runtime.mjs"))
+        return changed
     changed = 0
     for name in SYNCED_FILES:
         changed += int(
@@ -222,7 +237,18 @@ def ensure_dependencies(runtime_root: Path, *, force: bool = False) -> None:
 
 def main() -> int:
     args = parse_args()
-    runtime_root = validate_runtime_root(args.runtime_root)
+    default_runtime = frontend_runtime_root()
+    if args.app == "experiment-review":
+        default_runtime = default_runtime.parent / "experiment-review" / "frontend"
+    runtime_root = validate_runtime_root(args.runtime_root or default_runtime)
+    marker = runtime_root / ".experiment-review"
+    if args.app == "experiment-review":
+        if runtime_root == frontend_runtime_root().resolve() or (runtime_root.exists() and any(runtime_root.iterdir()) and not marker.is_file()):
+            raise ValueError(f"Expected a dedicated Experiment Review frontend runtime: {runtime_root}")
+        runtime_root.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    elif marker.exists():
+        raise ValueError("Use --app experiment-review for this runtime")
     sync_frontend(runtime_root)
     print(f"Frontend source:  {SOURCE_ROOT}")
     print(f"Frontend runtime: {runtime_root}")

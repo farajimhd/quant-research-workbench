@@ -1,5 +1,10 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
+    [ValidateSet("Workspace", "ExperimentReview")]
+    [string]$Profile = "Workspace",
+    [ValidateRange(1, 65535)]
+    [int]$ExperimentReviewPort = 8789,
+    [string[]]$ExperimentRoots = @(),
     [string]$HostName = "127.0.0.1",
     [ValidateRange(1, 65535)]
     [int]$QmdHistoryPort = 8801,
@@ -25,6 +30,19 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Profile -eq "ExperimentReview") {
+    $python = if ($PythonExe) { $PythonExe } else { (Get-Command python -ErrorAction Stop).Source }
+    $launcher = Join-Path (Split-Path -Parent $PSScriptRoot) "experiment-review/manage.py"
+    $arguments = @("start", "--port", "$ExperimentReviewPort")
+    if ($WorkspaceRuntimeRoot) { $arguments += @("--runtime", $WorkspaceRuntimeRoot) }
+    foreach ($root in $ExperimentRoots) { $arguments += @("--root", $root) }
+    if ($PSCmdlet.ShouldProcess("Experiment Review", "Build and start")) {
+        $env:PYTHONDONTWRITEBYTECODE = "1"
+        & $python -B $launcher @arguments
+        if ($LASTEXITCODE -ne 0) { throw "Experiment Review startup failed" }
+    }
+    return
+}
 Set-StrictMode -Version Latest
 $env:PYTHONDONTWRITEBYTECODE = "1"
 

@@ -1,0 +1,169 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { Activity, BarChart3, ChartNoAxesCombined, FlaskConical, FolderOpen, Layers3, List, Plus, RotateCcw, Search } from "lucide-react";
+import { WorkspaceWindow, type WorkspaceWindowLayout } from "../shared/components/WorkspaceCanvas";
+import { APP_THEMES, applyThemeDefinition, type AppThemeId } from "../shared/theme";
+import { Breakdown, Comparison, Curves, Evidence, RunLogs, type Bucket } from "./Panels";
+import { integer, number, useLocal, useRead, type Evaluation, type Report, type Run } from "./data";
+import "@fontsource-variable/inter/wght.css";
+import "@fontsource-variable/public-sans/wght.css";
+import "../shared/styles.css";
+import "./review.css";
+
+const CATALOG = {
+  runs: { title: "Runs", icon: FolderOpen },
+  curves: { title: "Learning curves", icon: ChartNoAxesCombined },
+  breakdown: { title: "Evaluation breakdown", icon: Layers3 },
+  tickers: { title: "Ticker explorer", icon: Search },
+  forecasts: { title: "Forecast inspector", icon: BarChart3 },
+  comparison: { title: "Run comparison", icon: Activity },
+  logs: { title: "Logs and provenance", icon: List },
+};
+type Id = keyof typeof CATALOG;
+const defaults: Id[] = ["runs", "curves", "breakdown"];
+
+function App() {
+  const [theme, setTheme] = useLocal<AppThemeId>("experiment-review:theme","light");
+  const [scale, setScale] = useLocal("experiment-review:scale",1);
+  const [opened, setOpened] = useLocal<Id[]>("experiment-review:open",defaults);
+  const [layouts, setLayouts] = useLocal<Partial<Record<Id, WorkspaceWindowLayout>>>("experiment-review:layout",{});
+  const [runId, setRun] = useLocal("experiment-review:run","");
+  const [reportId, setReport] = useState("");
+  const [horizon, setHorizon] = useLocal("experiment-review:horizon","1s/h01");
+  const [bucket, setBucket] = useState<Bucket|null>(null);
+  const [add, setAdd] = useState("");
+  const [focus, setFocus] = useState<Id>();
+  const [width, setWidth] = useState(0);
+  const canvas = useRef<HTMLDivElement>(null);
+  const runQuery = useRead<Run[]>("/api/runs",4000);
+  const runs = runQuery.data ?? [];
+  const run = runs.find(r=>r.id===runId) ?? runs.find(r=>r.name==="phase2-v6-bar-cache-full20-01") ?? runs[0];
+  const base = run ? "/api/runs/"+run.id : "";
+  const reports = useRead<Evaluation[]>(base ? base+"/reports" : null,6000).data ?? [];
+  const selected = reports.find(r=>r.id===reportId) ?? reports[0];
+  const evalResponse = useRead<Report>(selected ? base+"/report?name="+encodeURIComponent(selected.id) : null,
+    selected?.id.endsWith("-latest.json") || selected?.id==="validation-final.json" ? 6000 : 0);
+  const selectedReport = evalResponse.data;
+  const selectReport = (id: string) => { setReport(id); setBucket(null); };
+  const selectRun = (id: string) => { setRun(id); selectReport(""); };
+  const selectStep = (step: number) => {
+    const candidate = reports.filter(r=>typeof r.step==="number").reduce<Evaluation|undefined>((best,r) =>
+      !best || Math.abs(r.step!-step)<Math.abs(best.step!-step) ? r : best,undefined);
+    if (candidate) selectReport(candidate.id);
+  };
+
+  useLayoutEffect(() => { applyThemeDefinition(document.documentElement,theme); },[theme]);
+  useEffect(() => {
+    const root=document.documentElement;
+    root.style.setProperty("--app-zoom",String(scale));
+    root.style.setProperty("--app-zoom-inverse",String(1/scale));
+    root.style.setProperty("--app-zoomed-viewport-width",`calc(100vw / ${scale})`);
+    root.style.setProperty("--app-zoomed-viewport-height",`calc(100vh / ${scale})`);
+  },[scale]);
+  useEffect(() => {
+    if (!canvas.current) return;
+    const observer = new ResizeObserver(entries=>setWidth(Math.floor(entries[0].contentRect.width)));
+    observer.observe(canvas.current);
+    return () => observer.disconnect();
+  },[]);
+  useEffect(() => {
+    if (focus) {
+      document.getElementById("review-panel-"+focus)?.scrollIntoView({ block:"nearest" });
+      setFocus(undefined);
+    }
+  }, [focus]);
+
+  const compact = width < 850;
+  const side = Math.max(295,Math.floor(width*.27));
+  const layout = (id: Id): WorkspaceWindowLayout => {
+    const old = layouts[id];
+    if (old) return { ...old,w:Math.min(old.w,width),x:Math.min(old.x,Math.max(0,width-Math.min(old.w,width))) };
+    const i = Math.max(0,opened.filter(k=>!defaults.includes(k)).indexOf(id));
+    const base = { x:side+12, y:0, w:Math.max(320,width-side-12), h:355, z:1, fullscreen:false,minimized:false };
+    if (id==="runs") return { ...base,x:0,w:side,h:375 };
+    if (id==="breakdown") return { ...base,y:367,h:620 };
+    if (id==="curves") return base;
+    return { ...base,x:0,y:1000+i*445,w:Math.min(width,1000),h:430 };
+  };
+  const update=(id: Id,patch: Partial<WorkspaceWindowLayout>)=>setLayouts(v=>({...v,[id]:{ ...layout(id),...patch }}));
+  const hidden = (Object.keys(CATALOG) as Id[]).filter(id=>!opened.includes(id));
+  const renderPanel = (id: Id) => {
+    if (id==="runs") return <div className="review-run-list">
+      {runs.map(r => <button key={r.id} type="button" className={r.id===run?.id ? "selected" : ""} aria-pressed={r.id===run?.id} onClick={()=>selectRun(r.id)}>
+        <b>{r.name}</b><span><i className={`review-dot ${r.state}`} />{r.state} · step {integer(r.step)}</span>
+      </button>)}
+      {!runs.length && <p className="review-empty">{runQuery.error ?? "Looking for experiment artifacts in the configured local folders."}</p>}
+    </div>;
+    if (!run) return <p className="review-empty">Select an indexed run.</p>;
+    if (id==="curves") return <Curves key={run.id} base={base} theme={theme} select={selectStep} />;
+    if (id==="breakdown") return <>
+      {evalResponse.error && <p role="status" className="review-muted">{evalResponse.error}</p>}
+      <Breakdown report={selectedReport} selected={selected} reports={reports} reportId={selected?.id ?? ""}
+        onSelect={selectReport} bucket={bucket} setBucket={setBucket} horizon={horizon}
+        setHorizon={h=>{setHorizon(h);setBucket(null);}} />
+    </>;
+    if (id==="tickers" || id==="forecasts") return <Evidence base={base} kind={id} report={selected} horizon={horizon} bucket={bucket} />;
+    if (id==="comparison") return <Comparison run={run} runs={runs} theme={theme} />;
+    return <RunLogs run={run} />;
+  };
+
+  const extent = Math.max(450,...opened.map(id=>{const l=layout(id);return l.y+(l.minimized ? 28:l.h)+8;}));
+  const fullscreen = opened.find(id=>layouts[id]?.fullscreen);
+  return <main className="experiment-shell">
+    <header className="review-top">
+      <div className="review-brand"><FlaskConical size={19}/><div><span>Research</span><h1>Experiment Review</h1></div></div>
+      <div className="review-settings">
+        <label>Theme <select aria-label="Theme" value={theme} onChange={e=>setTheme(e.target.value as AppThemeId)}>
+          {APP_THEMES.map(t=><option value={t.themeId} key={t.themeId}>{t.themeId}</option>)}
+        </select></label>
+        <label>Scale <select aria-label="Scale" value={scale} onChange={e=>setScale(Number(e.target.value))}>
+          {[.8,.9,1,1.1,1.25].map(n=><option key={n} value={n}>{n*100}%</option>)}
+        </select></label>
+      </div>
+    </header>
+    <div className="review-toolbar">
+      <label>Run <select aria-label="Run" value={run?.id ?? ""} onChange={e=>selectRun(e.target.value)}>
+        {!runs.length && <option value="">Waiting for local runs</option>}
+        {runs.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+      </select></label>
+      <label className="review-add"><Plus size={15}/><select aria-label="Add panel" value={add} onChange={e=>{
+        const id=e.target.value as Id;setAdd("");if(id){setOpened(v=>v.includes(id)?v:[...v,id]);setFocus(id);}
+      }}>
+        <option value="">Add panel</option>{hidden.map(id=><option key={id} value={id}>{CATALOG[id].title}</option>)}
+      </select></label>
+      <button className="button secondary compact" onClick={()=>{setOpened(defaults);setLayouts({});setAdd("");}}>
+        <RotateCcw size={14}/> Reset layout</button>
+    </div>
+    {runQuery.error && <p role="status" className="review-error">Backend unavailable. Showing the last loaded results.</p>}
+    {run && run.indexed < run.journal_bytes - 1000000 && <p className="review-muted" role="status">
+      Indexing chart history · {number(100*run.indexed/run.journal_bytes,1)}% read. Saved evaluations are available now.
+    </p>}
+    {run && <section className="review-status" aria-label="Run status">
+      <div><span>Status</span><b><i className={`review-dot ${run.state}`}/>{run.state}</b></div>
+      <div><span>Optimizer step</span><b>{integer(run.step)}</b></div>
+      <div><span>Saved step</span><b>{integer(run.saved)}</b></div>
+      <div><span>Pass</span><b>{integer(run.pass_index)} / {integer(run.passes)}</b></div>
+      <div><span>Throughput</span><b>{number(run.rate,0)} <small>origins/s</small></b></div>
+      <div><span>Pass progress</span><b>{run.fraction==null ? "—" : number(100*run.fraction,1)+"%"}</b></div>
+      <div><span>Pass ETA</span><b>{run.pass_eta==null ? "—" : `${Math.floor(run.pass_eta/3600)}h ${Math.floor(run.pass_eta/60)%60}m`}</b></div>
+    </section>}
+    <div className={`review-canvas ${compact?"review-compact":""}`} ref={canvas}
+      style={compact ? undefined : { minHeight: fullscreen ? 650 : extent }}>
+      {opened.map(id=>{
+        const { title,icon:Icon }=CATALOG[id];
+        if(compact) return <section className="review-stack" id={"review-panel-"+id} key={id}><header><Icon size={15}/>{title}
+          <button className="toolbar-button compact" aria-label={`Close ${title}`} onClick={()=>setOpened(v=>v.filter(k=>k!==id))}>×</button>
+        </header><div className="review-panel-body">{renderPanel(id)}</div></section>;
+        return <div key={id} style={{display:"contents",visibility: fullscreen && fullscreen!==id ? "hidden" : "visible"}}>
+          <WorkspaceWindow id={id} title={title} compact icon={<Icon size={15}/>} layout={layout(id)}
+            canvasTargets={[]} canPopOut={false} meta={{status:runQuery.error?"stale":run?"ready":"idle",sourceLabel:"Local artifacts"}}
+            onFocus={()=>{if(layout(id).z<Math.max(1,...opened.map(k=>layout(k).z)))update(id,{z:Math.max(1,...opened.map(k=>layout(k).z))+1});}}
+            onLayoutChange={(_,patch)=>update(id,patch)} onClose={()=>setOpened(v=>v.filter(k=>k!==id))}
+            onMoveToCanvas={()=>{}} onPopOut={()=>{}}><div className="review-panel-body" id={"review-panel-"+id}>{renderPanel(id)}</div></WorkspaceWindow>
+        </div>;
+      })}
+      {!opened.length && <p className="review-empty">Choose Add panel to reopen a container.</p>}
+    </div>
+  </main>;
+}
+createRoot(document.getElementById("root")!).render(<App/>);

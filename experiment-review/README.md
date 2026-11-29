@@ -1,0 +1,58 @@
+# Experiment Review
+
+A local React canvas and read-only Python API for experiment logs, curves,
+evaluations, and saved forecast evidence. The service serves the built frontend
+on the same loopback port as the API. It reads the artifact files directly and
+uses a rebuildable SQLite index for the metric journal.
+
+## Start and stop
+
+Run from the repository root.
+
+```powershell
+.\scripts\start_workspace_services.ps1 -Profile ExperimentReview
+.\scripts\stop_workspace_services.ps1 -Profile ExperimentReview -ListOnly
+.\scripts\stop_workspace_services.ps1 -Profile ExperimentReview
+```
+
+Open `http://127.0.0.1:8789`. The profile defaults to the laptop's
+`C:/TradingML/runtimes/bar_gpt`, `D:/TradingML/runtimes/bar_gpt`, and
+`experiments` folders under each drive's TradingML runtime. Supply
+`-ExperimentRoots` to index different run folders or their immediate parents.
+The service profile starts only Experiment Review. QMD, ClickHouse, the original
+app backend, and network access to the former workstation are unnecessary.
+
+Use `-ExperimentReviewPort` to choose another port. Use
+`-WorkspaceRuntimeRoot` to select an existing external runtime parent plus a
+dedicated service directory. The default is
+`D:/TradingML/runtimes/quant-research-workbench/experiment-review` on the laptop.
+The frontend dependency install, build, SQLite index, and service log all live
+there. The app reuses the workbench's window components, themes, and scale
+settings through the managed frontend build.
+
+## Artifact contract
+
+Each configured root may be a run directory or a directory containing runs.
+For a generic run, add a small `experiment.json` with `name`, `family`, and
+optionally `revision`. BarGPT run manifests and progress files are recognized
+directly. Useful artifacts include the following.
+
+| File | Fields |
+|---|---|
+| `metrics.jsonl` | Complete newline-terminated JSON objects with integer `step` and numeric metric keys. A nested `metrics` object is also supported. The last value for a metric and step is authoritative. |
+| `progress.json` | Optional `state`, `stage`, `step`, Unix-seconds `updated`, `epoch`, `epochs`, `pass_fraction`, and `windows_per_second`. |
+| `evaluation-<name>.json` | Optional `scope`, `step`, `origins`, `sessions`, and numeric metrics. BarGPT's development, training sample, and validation files also work. |
+| `ticker-metrics.json` | Optional `rows` with `ticker`, `count`, `mae`, `baseline_mae`, `direction_pct`, `signed_bias`, and `error_sum`. |
+| `forecast-examples.json` | Optional `rows` with `ticker`, `origin_at`, `target_at`, `elapsed_seconds`, `last_close`, `actual_close`, `forecast_close`, and `abs_error`. |
+
+Detail rows can also carry `step`, `scope`, `horizon`, `price_band`, and
+`move_bin`. To participate in cross-tab filtering they must include the
+zero-based price band and move bin from the corresponding report schema.
+The existing run's aggregated logs cannot supply ticker-level forecasts
+retroactively. This service consumes saved detail artifacts when present.
+
+Choose a run, select a metric, then click near a curve point or pick a saved
+evaluation to open its report. The BarGPT breakdown supports the legacy and V2
+move schemas. Click a heatmap cell to carry its bucket into the detail panels.
+A reduced chart series preserves min/max points from each bucket to retain
+spikes. The Logs and Provenance panel shows the most recent indexed points.

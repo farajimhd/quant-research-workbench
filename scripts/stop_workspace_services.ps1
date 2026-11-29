@@ -1,5 +1,9 @@
 [CmdletBinding()]
 param(
+    [ValidateSet("Workspace", "ExperimentReview")]
+    [string]$Profile = "Workspace",
+    [ValidateRange(1, 65535)]
+    [int]$ExperimentReviewPort = 8789,
     [ValidateRange(1, 65535)]
     [int]$QmdHistoryPort = 8801,
     [ValidateRange(1, 65535)]
@@ -19,6 +23,16 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 $env:PYTHONDONTWRITEBYTECODE = "1"
+if ($Profile -eq "ExperimentReview") {
+    $python = if ($PythonExe) { $PythonExe } else { (Get-Command python -ErrorAction Stop).Source }
+    $launcher = Join-Path (Split-Path -Parent $PSScriptRoot) "experiment-review/manage.py"
+    $action = if ($ListOnly) { "status" } else { "stop" }
+    $arguments = @($action, "--port", "$ExperimentReviewPort")
+    if ($WorkspaceRuntimeRoot) { $arguments += @("--runtime", $WorkspaceRuntimeRoot) }
+    & $python -B $launcher @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Experiment Review stop or status failed" }
+    return
+}
 
 Import-Module CimCmdlets -ErrorAction Stop
 
