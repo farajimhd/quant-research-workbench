@@ -18,6 +18,7 @@ STRIPES = 8
 class Evidence:
     def __init__(self, units, device):
         self.paths = units.rows["path"]
+        self.hashes = units.rows["sha"]
         self.slots = torch.arange(len(SLOT_NAMES), device=device)
         self.frames = [f for f,width in enumerate(HORIZONS) for _ in range(width)]
         self.subslots = [j for width in HORIZONS for j in range(width)]
@@ -27,10 +28,11 @@ class Evidence:
         self.totals = torch.zeros((5, len(SLOT_NAMES), CELLS * STRIPES),
                                  dtype=torch.float64, device=self.slots.device)
         self.samples = []
+        self.paths_sampled = []
         self.offset = 0
 
     def add(self, detail, n):
-        predicted, actual, anchor, keep, group, fields, delta = detail
+        predicted, actual, anchor, keep, group, fields, delta, ohlc = detail
         predicted, actual, anchor, keep, delta = (v[:n] for v in (predicted, actual, anchor, keep, delta))
         group = group[:, :n]
         # Reuse the existing report's bins and counters, including validity.
@@ -44,24 +46,30 @@ class Evidence:
         chosen = (selected, self.slots)
         self.samples.append(torch.stack((selected+self.offset, predicted[chosen], actual[chosen], anchor[chosen],
                                          keep[chosen], group.T[chosen])))
+        # Fetch every forecast slot for the sampled origins, not every origin.
+        self.paths_sampled.append(ohlc[selected])
         self.offset += n
 
     def finish(self, index, source):
         # Retain only clocks needed to join sampled rows to their target bars.
         clocks = [pool["end_us"].copy() for pool in source.pools]
         totals = self.totals.view(5, len(SLOT_NAMES), CELLS, STRIPES).sum(-1)
-        self.bundles.append((index, source.origins, source.targets, clocks, totals, self.samples))
+        self.bundles.append((index, source.origins, source.targets, clocks, totals, self.samples, self.paths_sampled))
 
     def publish(self, root, step, scope):
         if not self.bundles:
             return
         symbols = read_symbols(root / "ticker-symbols.json")
-        totals = torch.stack([bundle[-2] for bundle in self.bundles]).cpu().numpy()
-        sample_tensor = torch.cat([s for bundle in self.bundles for s in bundle[-1]],dim=1).cpu().numpy()
+        totals = torch.stack([bundle[-3] for bundle in self.bundles]).cpu().numpy()
+        sample_tensor = torch.cat([s for bundle in self.bundles for s in bundle[-2]],dim=1).cpu().numpy()
+        paths_tensor = torch.cat([s for bundle in self.bundles for s in bundle[-1]],dim=0).cpu().numpy()
+        if not np.isfinite(paths_tensor).all():
+            paths_tensor = np.where(np.isfinite(paths_tensor), paths_tensor, None)
         grouped = {}
         forecasts = []
+        paths = {}
         offset = 0
-        for i, (index, origins, targets, clocks, _, samples) in enumerate(self.bundles):
+        for i, (index, origins, targets, clocks, _, samples, _) in enumerate(self.bundles):
             key = self.paths[index].split("/")[2]
             ticker = symbols.get(key,key)
             if key in grouped:
@@ -71,18 +79,23 @@ class Evidence:
             seen = set()
             for slot, horizon in enumerate(SLOT_NAMES):
                 frame, subslot = self.frames[slot], self.subslots[slot]
-                for row, pred, actual, last, valid, cell in sample_tensor[:,offset:offset+3*len(samples),slot].T:
+                for take, (row, pred, actual, last, valid, cell) in enumerate(
+                        sample_tensor[:,offset:offset+3*len(samples),slot].T, offset):
                     if not valid or (slot,int(row)) in seen:
                         continue
                     row = int(row)
                     seen.add((slot,row))
                     origin = int(origins[row])
+                    identity = f"{key}-{origin}"
+                    if identity not in paths:
+                        paths[identity] = dict(session=self.paths[index], sha=self.hashes[index], origin_us=origin,
+                                               ohlc=paths_tensor[take, slot].tolist())
                     target = int(clocks[frame][targets[frame][row,subslot]])
                     band, move = divmod(int(cell), len(MOVE_LABELS_V2))
                     forecasts.append(dict(ticker=ticker, instrument_key=key, horizon=horizon, price_band=band,
                                           move_bin=move, origin_at=clock(origin), target_at=clock(target),
                                           elapsed_seconds=(target-origin)/1e6, last_close=last, actual_close=actual,
-                                          forecast_close=pred, abs_error=abs(pred-actual)))
+                                          forecast_close=pred, abs_error=abs(pred-actual), path_id=identity))
             offset += 3*len(samples)
         tickers = []
         for key,cells in grouped.items():
@@ -95,6 +108,7 @@ class Evidence:
                 for cell in np.flatnonzero(values[0]):
                     band, move = divmod(int(cell),len(MOVE_LABELS_V2))
                     tickers.append(dict(ticker_row(ticker,key,horizon,values[:,cell]),price_band=band,move_bin=move))
+        write_json(root/f"forecast-paths-{scope}.json", dict(step=step, paths=paths), compact=True)
         for stem,rows in (("ticker-metrics",tickers),("forecast-examples",forecasts)):
             write_json(root/f"{stem}-{scope}.json",
                        dict(schema="bargpt-forecast-evidence-v1", step=step, scope=scope, rows=rows), compact=True)

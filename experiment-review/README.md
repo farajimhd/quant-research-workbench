@@ -57,6 +57,20 @@ moves per batch and horizon. Older aggregate-only reports have no individual
 predictions. A verified `ticker-symbols.json` map can label the instrument
 keys with their original symbols; unresolved keys remain searchable.
 
+Ticker Explorer paginates, sorts, and applies column filters on the server
+across the selected evaluation. Use a numeric comparison such as `>= 500`
+for counts or a substring for symbol and horizon. Training refers to the
+trainer's fixed training sample. Development and full validation reflect their
+respective saved evaluations.
+
+Phase 2 V6 also writes `forecast-paths-<scope>.json` with one forecast OHLC
+path per sampled origin. The chart reads that origin's certified session
+from the configured local release and verifies the payload hash. It renders
+the 64 input candles and every known target at each of the five timeframes.
+The existing workbench chart supplies zoom, pan, crosshair, and display
+settings. Historical examples that saved close prices alone remain available
+in Forecast Inspector.
+
 Choose a run, select a metric, then click near a curve point or pick a saved
 evaluation to open its report. The BarGPT breakdown supports the legacy and V2
 move schemas. Click a heatmap cell to carry its bucket into the detail panels.

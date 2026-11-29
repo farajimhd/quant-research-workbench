@@ -77,7 +77,7 @@ class Metrics:
         for j, (forecast, target, mask) in enumerate(tests):
             label = (torch.where(mask, target, 0).sign().long()+1)*3 + torch.where(mask, forecast, 0).sign().long()+1
             self.directions[j].scatter_add_(-1, label.permute(1, 2, 0), mask.permute(1, 2, 0).long())
-        return (*trade, *move_detail)
+        return (*trade, *move_detail, predicted[..., :4])
 
     def result(self):
         sums, counts = self.raw.cpu()

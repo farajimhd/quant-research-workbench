@@ -15,6 +15,7 @@ import time
 REPORT_NAME = re.compile(r"^(development-latest|training-sample-latest|validation-(?:final|pass-[0-9]+|[0-9]+)|evaluation-[a-zA-Z0-9_-]+)\.json$")
 DETAIL_NAMES = {"tickers": "ticker-metrics.json", "forecasts": "forecast-examples.json"}
 DETAIL_SCOPES = ("training", "development", "validation")
+TICKER_COLUMNS = ("ticker", "horizon", "count", "mae", "baseline_mae", "direction_pct", "signed_bias", "error_sum")
 IDENTITY_FILES = ("experiment.json", "manifest.json", "progress.json")
 READ_LIMIT = 32 * 1024 * 1024
 TAIL_CHUNK = 24 * 1024 * 1024
@@ -306,7 +307,8 @@ class Store:
         )
         return result
 
-    def detail(self, run, kind, *, scope=None, step=None, horizon=None, price=None, move=None):
+    def detail(self, run, kind, *, scope=None, step=None, horizon=None, price=None, move=None,
+               instrument=None, limit=20000):
         folder = self.folder(run)
         name = DETAIL_NAMES[kind]
         candidates = [name]
@@ -331,14 +333,66 @@ class Store:
                         or horizon is not None and row.get("horizon") not in (None, horizon)
                         or scope is not None and row.get("scope") not in (None, scope)
                         or step is not None and row.get("step") not in (None, step)
+                        or instrument is not None and row.get("instrument_key", row.get("ticker")) != instrument
                         or price is not None and row.get("price_band") != price
                         or move is not None and row.get("move_bin") != move
                         or filename != name and kind == "tickers" and price is None and "price_band" in row):
                     continue
                 selected.append(row)
-            return dict(available=True, rows=selected[:20000], schema=data.get("schema"),
-                        truncated=len(selected)>20000)
+            return dict(available=True, rows=selected[:limit], schema=data.get("schema"),
+                        truncated=limit is not None and len(selected)>limit)
         return dict(available=False, rows=[], truncated=False)
+
+    def ticker_page(self, run, *, page, size, sort, descending, filters, **selection):
+        if sort not in TICKER_COLUMNS or not 1 <= size <= 200 or page < 1:
+            raise ValueError("Invalid table parameters")
+        document = self.detail(run, "tickers", limit=None, **selection)
+        rows = document.pop("rows")
+        for column, query in filters.items():
+            if column in ("ticker", "horizon"):
+                term = query.casefold()
+                rows = [row for row in rows if term in str(row.get(column, "")).casefold()
+                        or column == "ticker" and term in row.get("instrument_key", "").casefold()]
+                continue
+            match = re.fullmatch(r"(<=|>=|<|>|=)?\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)", query)
+            if not match:
+                raise ValueError(f"Use a number or a comparison for {column}")
+            import operator
+            compare = {"<":operator.lt, ">":operator.gt, "<=":operator.le,
+                       ">=":operator.ge, "=":operator.eq}[match[1] or "="]
+            bound = float(match[2])
+            rows = [row for row in rows if finite(row.get(column)) and compare(row[column], bound)]
+        present = [row for row in rows if row.get(sort) is not None]
+        missing = [row for row in rows if row.get(sort) is None]
+        present.sort(key=lambda row: (row["ticker"], row.get("horizon") or ""))
+        present.sort(key=lambda row: row[sort].casefold() if isinstance(row[sort], str) else row[sort],
+                     reverse=descending)
+        start = (page-1)*size
+        return dict(document, total=len(rows), rows=(present+missing)[start:start+size])
+
+    def forecast_path(self, run, scope, step, identity, timeframe):
+        from candles import chart
+
+        if scope not in DETAIL_SCOPES:
+            raise KeyError(scope)
+        folder = self.folder(run)
+        path = artifact(folder, f"forecast-paths-{scope}.json")
+        info = path.stat()
+        document = detail_document(path, info.st_mtime_ns, info.st_size)
+        if document.get("step") != step:
+            raise KeyError("Forecast paths belong to another evaluation")
+        saved = document["paths"][identity]
+        manifest = get_json(artifact(folder, "manifest.json"))
+        source = manifest.get("arguments", {}).get("unique_release")
+        if not source:
+            raise KeyError("Certified release")
+        certificate = Path(source).resolve()
+        if certificate.name != "certificate.json" or not any(inside(certificate, root) for root in self.roots):
+            raise ValueError("Certified release is outside the configured roots")
+        release = get_json(certificate)
+        if not release or release.get("hash") != manifest.get("execution_model", {}).get("data", {}).get("hash"):
+            raise ValueError("Certified release identity differs")
+        return chart(certificate.parent, saved, timeframe)
 
     def keys(self, run):
         self.folder(run)

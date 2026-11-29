@@ -32,7 +32,10 @@ export function useRead<T>(url: string | null, interval = 0) {
     const read = async () => {
       try {
         const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
-        if (!response.ok) throw Error("Experiment data is unavailable");
+        if (!response.ok) {
+          const problem = await response.json().catch(() => ({})) as { error?: string };
+          throw Error(problem.error ?? "Experiment data is unavailable");
+        }
         const data = await response.json() as T;
         if (!controller.signal.aborted) set({ url, data });
       } catch (e) {

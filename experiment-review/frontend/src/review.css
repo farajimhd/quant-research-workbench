@@ -34,6 +34,25 @@
 .review-table tr > :first-child { text-align:left; }
 .review-table thead th { background:var(--card-muted); color:var(--foreground); }
 .review-table tbody th { font-weight:500; }
+.review-ticker-explorer { display:flex; flex-direction:column; gap:10px; height:100%; min-height:0; }
+.review-ticker-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+.review-ticker-toolbar label, .review-pager > div { display:inline-flex; align-items:center; gap:6px; }
+.review-scope-buttons { display:inline-flex; gap:4px; padding:3px; border:1px solid var(--border); border-radius:8px; background:var(--card-muted); }
+.review-scope-buttons button { border:1px solid transparent; background:transparent; color:var(--muted-foreground); border-radius:5px; padding:5px 9px; font-weight:600; }
+.review-scope-buttons button[aria-pressed="true"] { border-color:var(--border); background:var(--card); color:var(--foreground); }
+.review-ticker-constraints { color:var(--muted-foreground); }
+.review-ticker-table { min-height:0; }
+.review-ticker-table thead { position:sticky; top:0; background:var(--card-muted); z-index:1; }
+.review-ticker-table th, .review-ticker-table td { padding:6px 10px; }
+.review-ticker-table th button, .review-ticker-link { display:inline-flex; align-items:center; gap:6px; border:0; padding:0; color:inherit; background:transparent; font:inherit; cursor:pointer; }
+.review-ticker-table th button:hover, .review-ticker-link:hover { text-decoration:underline; }
+.review-ticker-table th input { width:100%; min-width:6ch; box-sizing:border-box; padding:3px 5px; font:inherit; font-weight:400; color:var(--foreground); background:var(--card); border:1px solid var(--border); border-radius:4px; }
+.review-ticker-table tbody tr:hover { background:var(--accent-soft); }
+.review-ticker-link { color:var(--metric-accent-4); font-weight:650; }
+.review-pager { justify-content:space-between; color:var(--muted-foreground); padding:5px 0; }
+.review-origin { display:grid; gap:10px; min-width:0; }
+.review-origin select { max-width:min(100%, 30rem); }
+.review-origin > .review-ticker-toolbar strong { color:var(--foreground); font-size:1.1rem; }
 .review-heatmap td { padding:2px; }
 .review-heatmap button { font:inherit; color:inherit; width:100%; text-align:right; padding:2px 5px; border:1px solid transparent; background:transparent; border-radius:4px; cursor:pointer; }
 .review-heatmap button:disabled { color:var(--muted-foreground); cursor:default; }

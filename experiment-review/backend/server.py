@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
-from store import Store
+from store import Store, TICKER_COLUMNS
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -66,16 +66,28 @@ class Handler(SimpleHTTPRequestHandler):
                     data = self.store.reports(run)
                 elif route == "report":
                     data = self.store.report(run,args["name"][0])
-                elif route in ("tickers","forecasts"):
+                elif route in ("tickers","forecasts","ticker-page"):
                     filters = {key: args[key][0] for key in ("scope", "horizon") if key in args}
                     filters.update({key: int(args[key][0]) for key in ("step", "price", "move") if key in args})
-                    data = self.store.detail(run,route,**filters)
+                    if route == "ticker-page":
+                        data = self.store.ticker_page(
+                            run, page=int(args.get("page", ["1"])[0]), size=int(args.get("size", ["50"])[0]),
+                            sort=args.get("sort", ["error_sum"])[0], descending=args.get("order", ["desc"])[0] == "desc",
+                            filters={key: args["f_"+key][0] for key in TICKER_COLUMNS if "f_"+key in args},
+                            **filters)
+                    else:
+                        if "instrument" in args:
+                            filters["instrument"] = args["instrument"][0]
+                        data = self.store.detail(run,route,**filters)
+                elif route == "forecast-path":
+                    data = self.store.forecast_path(run, args["scope"][0], int(args["step"][0]),
+                                                    args["id"][0], args["timeframe"][0])
                 else:
                     raise KeyError(route)
             else:
                 raise KeyError(url.path)
             self.send_json(data)
-        except KeyError:
+        except (KeyError, FileNotFoundError):
             self.send_json({"error":"Run or artifact is unavailable."},404)
         except ConnectionError:
             return

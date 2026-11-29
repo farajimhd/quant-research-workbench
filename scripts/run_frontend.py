@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -136,6 +137,9 @@ def sync_frontend_incrementally(runtime_root: Path) -> int:
             target = runtime_root / "shared" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             changed += int(_sync_file_if_changed(SOURCE_ROOT / "src" / "app" / name, target))
+        # Keep the market chart and its relative imports at their original
+        # paths. Experiment Review supplies only persisted candle payloads.
+        changed += sync_review_chart(runtime_root)
         for name in ("package.json", "package-lock.json", "tsconfig.json"):
             changed += int(_sync_file_if_changed(SOURCE_ROOT / name, runtime_root / name))
         for name in ("index.html", "vite.config.ts"):
@@ -154,6 +158,31 @@ def sync_frontend_incrementally(runtime_root: Path) -> int:
             SOURCE_ROOT / name,
             runtime_root / name,
         )
+    return changed
+
+
+def sync_review_chart(runtime_root: Path) -> int:
+    source = SOURCE_ROOT / "src"
+    pending = [source / "app/components/ChartPanel.tsx", source / "vite-env.d.ts"]
+    seen = set()
+    changed = 0
+    while pending:
+        path = pending.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        changed += int(_sync_file_if_changed(path, runtime_root / "shared/chart" / path.relative_to(source)))
+        if path.suffix not in (".ts", ".tsx"):
+            continue
+        code = path.read_text(encoding="utf-8")
+        for specifier in re.findall(r'(?:\bfrom\s*|\bimport\s*)["\'](\.[^"\']+)["\']', code):
+            base = (path.parent / specifier).resolve()
+            if not base.is_relative_to(source):
+                continue
+            variants = (base, Path(str(base)+".ts"), Path(str(base)+".tsx"), base / "index.ts", base / "index.tsx")
+            dependency = next((candidate for candidate in variants if candidate.is_file()), None)
+            if dependency is not None:
+                pending.append(dependency)
     return changed
 
 

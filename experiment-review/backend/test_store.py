@@ -70,6 +70,21 @@ def test_scoped_detail_never_uses_a_different_checkpoint_or_combines_buckets(tmp
     assert not detail(scope="development", step=7, price=0, move=2)["rows"]
 
 
+def test_ticker_pagination_sorts_and_filters_before_slicing(tmp_path):
+    run = tmp_path / "example"
+    run.mkdir()
+    (run / "experiment.json").write_text("{}")
+    rows = [{"ticker":f"T{i:05d}", "count":i, "mae":i/10, "horizon":"1s/h01"} for i in range(20011)]
+    (run / "ticker-metrics.json").write_text(json.dumps({"rows":rows}))
+    store = Store(tmp_path / "index.sqlite", (tmp_path,))
+    store.refresh()
+    identity = store.summaries()[0]["id"]
+    page = store.ticker_page(identity, page=2, size=3, sort="mae", descending=True,
+                             filters={"count":">= 20000", "ticker":"T2", "horizon":"1S/"})
+    assert page["total"] == 11
+    assert [row["count"] for row in page["rows"]] == [20007, 20006, 20005]
+
+
 def test_progress_uses_current_validation_cycle(tmp_path):
     import time
 

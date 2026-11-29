@@ -5,6 +5,7 @@ import { WorkspaceWindow, type WorkspaceWindowLayout } from "../shared/component
 import { APP_THEMES, applyThemeDefinition, type AppThemeId } from "../shared/theme";
 import { Breakdown, Comparison, Curves, Evidence, RunLogs, type Bucket } from "./Panels";
 import { PanelPicker, RunPicker, RunProgress } from "./RunControls";
+import { OriginChart, TickerExplorer, type TickerSelection } from "./TickerExplorer";
 import { integer, number, useLocal, useRead, type Evaluation, type Report, type Run } from "./data";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/public-sans/wght.css";
@@ -17,6 +18,7 @@ const CATALOG = {
   breakdown: { title: "Evaluation breakdown", icon: Layers3, group: "Analyze forecasts", hint: "Inspect MAE, direction, and baseline skill by price and signed move." },
   tickers: { title: "Ticker explorer", icon: Search, group: "Analyze forecasts", hint: "Rank symbols by forecast error using saved ticker metrics." },
   forecasts: { title: "Forecast inspector", icon: BarChart3, group: "Analyze forecasts", hint: "Inspect saved predictions, actual closes, and elapsed time." },
+  "origin-chart": { title: "Forecast chart", icon: ChartNoAxesCombined, group: "Analyze forecasts", hint: "Open historical candles and forecast paths for a sampled origin." },
   comparison: { title: "Run comparison", icon: Activity, group: "Compare and audit", hint: "Overlay a shared metric from two experiments." },
   logs: { title: "Logs and provenance", icon: List, group: "Compare and audit", hint: "Inspect indexed journal entries, checkpoints, and dataset identity." },
 };
@@ -33,6 +35,7 @@ function App() {
   const [reportId, setReport] = useState("");
   const [horizon, setHorizon] = useLocal("experiment-review:horizon","1s/h01");
   const [bucket, setBucket] = useState<Bucket|null>(null);
+  const [tickerSelection, setTickerSelection] = useState<TickerSelection>();
   const [focus, setFocus] = useState<Id | "progress">();
   const [width, setWidth] = useState(0);
   const canvas = useRef<HTMLDivElement>(null);
@@ -46,7 +49,7 @@ function App() {
     selected?.id.endsWith("-latest.json") || selected?.id==="validation-final.json" ? 6000 : 0);
   const selectedReport = evalResponse.data;
   const selectReport = (id: string) => { setReport(id); setBucket(null); };
-  const selectRun = (id: string) => { setRun(id); selectReport(""); };
+  const selectRun = (id: string) => { setRun(id); selectReport(""); setTickerSelection(undefined); };
   const selectStep = (step: number) => {
     const candidate = reports.filter(r=>typeof r.step==="number").reduce<Evaluation|undefined>((best,r) =>
       !best || Math.abs(r.step!-step)<Math.abs(best.step!-step) ? r : best,undefined);
@@ -79,12 +82,14 @@ function App() {
   const layout = (id: Id): WorkspaceWindowLayout => {
     const old = layouts[id];
     if (old) return { ...old,w:Math.min(old.w,width),x:Math.min(old.x,Math.max(0,width-Math.min(old.w,width))) };
-    const i = Math.max(0,opened.filter(k=>!defaults.includes(k)).indexOf(id));
     const base = { x:side+12, y:0, w:Math.max(320,width-side-12), h:355, z:1, fullscreen:false,minimized:false };
     if (id==="runs") return { ...base,x:0,w:side,h:375 };
     if (id==="breakdown") return { ...base,y:367,h:620 };
     if (id==="curves") return base;
-    return { ...base,x:0,y:1000+i*445,w:Math.min(width,1000),h:430 };
+    const preceding = opened.filter(k=>!defaults.includes(k)).slice(0,opened.filter(k=>!defaults.includes(k)).indexOf(id));
+    return { ...base,x:0,y:1000+preceding.reduce((height,k)=>height+(k==="origin-chart" ? 735 : k==="tickers" ? 535 : 445),0),
+      w:id==="origin-chart" || id==="tickers" ? width : Math.min(width,1000),
+      h:id==="origin-chart" ? 720 : id==="tickers" ? 520 : 430 };
   };
   const update=(id: Id,patch: Partial<WorkspaceWindowLayout>)=>setLayouts(v=>({...v,[id]:{ ...layout(id),...patch }}));
   const catalog = [{id:"progress" as const, title:"Run progress", icon:Activity, group:"Monitor",
@@ -116,7 +121,10 @@ function App() {
         onSelect={selectReport} bucket={bucket} setBucket={setBucket} horizon={horizon}
         setHorizon={h=>{setHorizon(h);setBucket(null);}} />
     </>;
-    if (id==="tickers" || id==="forecasts") return <Evidence base={base} kind={id} report={selected} horizon={horizon} bucket={bucket} />;
+    if (id==="tickers") return <TickerExplorer key={run.id} base={base} reports={reports} selected={selected} horizon={horizon} bucket={bucket}
+      open={selection=>{setTickerSelection(selection);openPanel("origin-chart");}} />;
+    if (id==="origin-chart") return <OriginChart key={JSON.stringify(tickerSelection)} base={base} selection={tickerSelection} theme={theme} />;
+    if (id==="forecasts") return <Evidence base={base} kind={id} report={selected} horizon={horizon} bucket={bucket} />;
     if (id==="comparison") return <Comparison run={run} runs={runs} theme={theme} />;
     return <RunLogs run={run} />;
   };
