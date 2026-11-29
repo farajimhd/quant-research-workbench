@@ -53,6 +53,8 @@
 .review-origin { display:grid; gap:10px; min-width:0; }
 .review-origin select { max-width:min(100%, 30rem); }
 .review-origin > .review-ticker-toolbar strong { color:var(--foreground); font-size:1.1rem; }
+.review-origin .chart-reference-line { border-left-color:var(--muted-foreground); }
+.review-origin .chart-reference-line span { color:var(--foreground); background:var(--card); }
 .review-heatmap td { padding:2px; }
 .review-heatmap button { font:inherit; color:inherit; width:100%; text-align:right; padding:2px 5px; border:1px solid transparent; background:transparent; border-radius:4px; cursor:pointer; }
 .review-heatmap button:disabled { color:var(--muted-foreground); cursor:default; }

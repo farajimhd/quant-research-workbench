@@ -73,6 +73,8 @@ import { TickerChangeBadge, TickerIdentity, TickerLogo } from "./TickerIdentity"
 
 type Candle = { time: number; endTime?: number; isClosed?: boolean; open: number; high: number; low: number; close: number; color?: string; borderColor?: string; wickColor?: string };
 type ChartSeries = {
+  /** Forecast comparisons may need a wider price range than the observed bars. */
+  affectsPriceScale?: boolean;
   autoscaleMax?: number;
   autoscaleMin?: number;
   autoscaleScope?: "loaded-series";
@@ -738,7 +740,7 @@ type ChartPanelProps = {
   indicatorOptions: string[];
   indicatorAsOf?: string;
   indicatorSplitAdjusted?: boolean;
-  initialFitMode?: "default" | "last_market_day" | "live_first_10" | "recent";
+  initialFitMode?: "default" | "last_market_day" | "live_first_10" | "recent" | "all_loaded";
   labelOptions?: ChartLabelOption[];
   canLoadEarlier?: boolean;
   dataStatus?: string;
@@ -1707,7 +1709,9 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         if (!currentPayload || !priceChartRef.current || userViewportClaimedRef.current) return;
         suppressEarlierLoad();
         candleRef.current?.priceScale().applyOptions({ autoScale: true });
-        if (reference) {
+        if (initialFitMode === "all_loaded") {
+          priceChartRef.current.timeScale().fitContent();
+        } else if (reference) {
           fitAroundReference(priceChartRef.current, currentPayload.candles, reference, timeframe, chartSettingsRef.current.hideEmptyIntervals);
         } else {
           centerReferenceOrLatest(priceChartRef.current, currentPayload.candles, undefined, timeframe, labeling ? initialFitMode : undefined, chartSettingsRef.current.hideEmptyIntervals);
@@ -1823,7 +1827,8 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
           color: colorWithOpacity(settings.color, effectiveSeriesOpacity(series, settings)),
           lineStyle: toChartLineStyle(settings.lineStyle),
           lineWidth: toLineWidth(settings.lineWidth),
-          autoscaleInfoProvider: () => null,
+          autoscaleInfoProvider: series.affectsPriceScale ? padCandleAutoscale : () => null,
+          pointMarkersVisible: series.affectsPriceScale ?? false,
           priceLineVisible: false,
           title: series.label,
           visible: settings.visible
@@ -5763,9 +5768,10 @@ function priceZoneMeetsUnifiedFilters(zone: PriceZone, settings: ResolvedPriceZo
 
 function applySeriesSettings(renderer: AnySeriesApi, source: ChartSeries, settings: Required<LegendSeriesSettings>, useAdaptivePriceFormat: boolean, appearance = defaultChartAppearanceSettings) {
   const priceFormatOptions = useAdaptivePriceFormat ? { priceFormat: adaptiveSeriesPriceFormat(source) } : {};
-  // Price overlays share the candle chart and must never widen its price range.
+  // Ordinary indicators share the candle chart without widening its price range.
   // Oscillators live on independent charts and own their zero/range contract.
-  const autoscaleInfoProvider = useAdaptivePriceFormat ? seriesAutoscaleInfoProvider(source) : () => null;
+  const autoscaleInfoProvider = useAdaptivePriceFormat ? seriesAutoscaleInfoProvider(source)
+    : source.affectsPriceScale ? padCandleAutoscale : () => null;
   if (source.style === "histogram") {
     renderer.applyOptions({ autoscaleInfoProvider, color: colorWithOpacity(settings.color, effectiveSeriesOpacity(source, settings)), lastValueVisible: source.lastValueVisible ?? true, ...priceFormatOptions, title: source.axisTitle ?? source.label, visible: settings.visible } as never);
   } else {

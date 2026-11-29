@@ -1,9 +1,11 @@
 /// <reference types="vite/client" />
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
-import { ChartPanel, type ChartPayload } from "../shared/chart/app/components/ChartPanel";
+import type { ChartPayload } from "../shared/chart/app/components/ChartPanel";
 import { integer, movesV2, number, pricesV2, useRead, type Detail, type Evaluation } from "./data";
 import type { Bucket } from "./Panels";
+
+const ChartPanel = lazy(() => import("../shared/chart/app/components/ChartPanel").then(module=>({default:module.ChartPanel})));
 
 const columns = [
   ["ticker", "Ticker"], ["horizon", "Horizon"], ["count", "Pairs"], ["mae", "MAE $"],
@@ -160,7 +162,8 @@ export function OriginChart({ base, selection, theme }: { base: string; selectio
     return {
       timeframe, candles, volume, regions:[], markers:[],
       forecast_candles:series.forecast ? forecast.map(bar=>({...bar,color:"transparent",borderColor:color,wickColor:color})) : [],
-      overlay_series:series.forecast ? [{column:"forecast",label:"Forecast close",style:"line",color,lineStyle:"dashed",lineWidth:2,data:close}] : [],
+      overlay_series:series.forecast ? [{column:"forecast",label:"Forecast close",style:"line",color,lineStyle:"dashed",
+        lineWidth:2,affectsPriceScale:true,data:close}] : [],
       oscillator_series:series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",color,lineWidth:1,data:errors}] : [],
     };
   },[path,timeframe,series,theme]);
@@ -186,13 +189,15 @@ export function OriginChart({ base, selection, theme }: { base: string; selectio
         <label><input type="checkbox" checked={series.forecast} onChange={e=>setSeries({...series,forecast:e.target.checked})}/> Forecast candles and close</label>
         <label><input type="checkbox" checked={series.errors} onChange={e=>setSeries({...series,errors:e.target.checked})}/> Close errors</label>
       </div>
-      <ChartPanel key={String(example.path_id)} persistedOnly toolbarVariant="compact" tickerEditable={false}
+      <Suspense fallback={<p className="review-empty">Loading chart tools…</p>}>
+      <ChartPanel key={`${example.path_id}:${timeframe}`} persistedOnly toolbarVariant="compact" tickerEditable={false}
         showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen
         settingsStorageKey="experiment-review:forecast-chart" ticker={selection.ticker} timeframe={timeframe}
         timeframes={frames} onTimeframeChange={setTimeframe} onTickerChange={()=>{}}
         onVisibleColumnsChange={()=>{}} visibleColumns={["forecast","error"]} featureOptions={[]} indicatorOptions={[]}
         reference={path?.context.at(-1) ? {time:path.context.at(-1)?.time,label:"Last completed input bar"} : undefined}
-        payload={payload} loading={!response.error && !path} errorMessage={response.error} baseHeight={350} />
+        payload={payload} loading={!response.error && !path} errorMessage={response.error} baseHeight={350} initialFitMode="all_loaded" />
+      </Suspense>
       {path && <div className="review-table-scroll"><table className="review-table"><thead><tr>
         {["Horizon","Target close (ET)","Actual close $","Forecast close $","Signed close error $"].map(label=><th key={label}>{label}</th>)}
       </tr></thead><tbody>{path.outcomes.map(row=><tr key={row.horizon}><th>{timeframe} · {row.horizon}</th>
