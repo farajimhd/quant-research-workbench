@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, BarChart3, ChartNoAxesCombined, FlaskConical, FolderOpen, Layers3, List, Plus, RotateCcw, Search } from "lucide-react";
+import { Activity, BarChart3, ChartNoAxesCombined, FlaskConical, FolderOpen, Layers3, List, RotateCcw, Search } from "lucide-react";
 import { WorkspaceWindow, type WorkspaceWindowLayout } from "../shared/components/WorkspaceCanvas";
 import { APP_THEMES, applyThemeDefinition, type AppThemeId } from "../shared/theme";
 import { Breakdown, Comparison, Curves, Evidence, RunLogs, type Bucket } from "./Panels";
-import { RunPicker, RunProgress } from "./RunControls";
+import { PanelPicker, RunPicker, RunProgress } from "./RunControls";
 import { integer, number, useLocal, useRead, type Evaluation, type Report, type Run } from "./data";
 import "@fontsource-variable/inter/wght.css";
 import "@fontsource-variable/public-sans/wght.css";
@@ -12,13 +12,13 @@ import "../shared/styles.css";
 import "./review.css";
 
 const CATALOG = {
-  runs: { title: "Runs", icon: FolderOpen },
-  curves: { title: "Learning curves", icon: ChartNoAxesCombined },
-  breakdown: { title: "Evaluation breakdown", icon: Layers3 },
-  tickers: { title: "Ticker explorer", icon: Search },
-  forecasts: { title: "Forecast inspector", icon: BarChart3 },
-  comparison: { title: "Run comparison", icon: Activity },
-  logs: { title: "Logs and provenance", icon: List },
+  runs: { title: "Runs", icon: FolderOpen, group: "Monitor", hint: "Open a recent experiment from the canvas." },
+  curves: { title: "Learning curves", icon: ChartNoAxesCombined, group: "Monitor", hint: "Plot loss, learning rate, and other metrics over optimizer steps." },
+  breakdown: { title: "Evaluation breakdown", icon: Layers3, group: "Analyze forecasts", hint: "Inspect MAE, direction, and baseline skill by price and signed move." },
+  tickers: { title: "Ticker explorer", icon: Search, group: "Analyze forecasts", hint: "Rank symbols by forecast error using saved ticker metrics." },
+  forecasts: { title: "Forecast inspector", icon: BarChart3, group: "Analyze forecasts", hint: "Inspect saved predictions, actual closes, and elapsed time." },
+  comparison: { title: "Run comparison", icon: Activity, group: "Compare and audit", hint: "Overlay a shared metric from two experiments." },
+  logs: { title: "Logs and provenance", icon: List, group: "Compare and audit", hint: "Inspect indexed journal entries, checkpoints, and dataset identity." },
 };
 type Id = keyof typeof CATALOG;
 const defaults: Id[] = ["runs", "curves", "breakdown"];
@@ -33,7 +33,6 @@ function App() {
   const [reportId, setReport] = useState("");
   const [horizon, setHorizon] = useLocal("experiment-review:horizon","1s/h01");
   const [bucket, setBucket] = useState<Bucket|null>(null);
-  const [add, setAdd] = useState("");
   const [focus, setFocus] = useState<Id | "progress">();
   const [width, setWidth] = useState(0);
   const canvas = useRef<HTMLDivElement>(null);
@@ -88,7 +87,19 @@ function App() {
     return { ...base,x:0,y:1000+i*445,w:Math.min(width,1000),h:430 };
   };
   const update=(id: Id,patch: Partial<WorkspaceWindowLayout>)=>setLayouts(v=>({...v,[id]:{ ...layout(id),...patch }}));
-  const hidden = (Object.keys(CATALOG) as Id[]).filter(id=>!opened.includes(id));
+  const catalog = [{id:"progress" as const, title:"Run progress", icon:Activity, group:"Monitor",
+                    hint:"See pass progress, throughput, GPU use, and ETAs.", open:progressOpen},
+    ...(Object.keys(CATALOG) as Id[]).map(id=>({id,...CATALOG[id],open:opened.includes(id)}))];
+  const openPanel = (id: Id | "progress") => {
+    if(id==="progress")setProgressOpen(true);
+    else {
+      setOpened(v=>v.includes(id)?v:[...v,id]);
+      setLayouts(current=>Object.fromEntries(Object.entries(current).map(([key,value])=>[
+        key,{...value,fullscreen:key===id && value.fullscreen,minimized:key===id ? false : value.minimized},
+      ])));
+    }
+    setFocus(id);
+  };
   const renderPanel = (id: Id) => {
     if (id==="runs") return <div className="review-run-list">
       {runs.slice(0,12).map(r => <button key={r.id} type="button" className={r.id===run?.id ? "selected" : ""} aria-pressed={r.id===run?.id} onClick={()=>selectRun(r.id)}>
@@ -127,16 +138,8 @@ function App() {
     <section className="review-toolbar" aria-label="Workspace controls">
       <RunPicker runs={runs} current={run} onSelect={selectRun}/>
       <div className="review-toolbar-actions">
-      <label className="review-add"><Plus size={15}/><select aria-label="Add panel" value={add} onChange={e=>{
-        const id=e.target.value as Id | "progress";setAdd("");
-        if(id==="progress")setProgressOpen(true);
-        else if(id)setOpened(v=>v.includes(id)?v:[...v,id]);
-        if(id)setFocus(id);
-      }}>
-        <option value="">Add panel</option>{!progressOpen && <option value="progress">Run progress</option>}
-        {hidden.map(id=><option key={id} value={id}>{CATALOG[id].title}</option>)}
-      </select></label>
-      <button className="button secondary compact review-reset" onClick={()=>{setOpened(defaults);setProgressOpen(true);setLayouts({});setAdd("");}}>
+      <PanelPicker panels={catalog} onSelect={openPanel}/>
+      <button className="button secondary compact review-reset" onClick={()=>{setOpened(defaults);setProgressOpen(true);setLayouts({});}}>
         <RotateCcw size={14}/> Reset layout</button>
       </div>
     </section>

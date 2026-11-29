@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from "react";
-import { Activity, ChevronDown, FolderSearch, Search, X } from "lucide-react";
+import { Fragment, useMemo, useRef, useState } from "react";
+import { Activity, ChevronDown, FolderSearch, Plus, Search, X, type LucideIcon } from "lucide-react";
 import { integer, number, useRead, type Run } from "./data";
 
 const PAGE_SIZE = 12;
@@ -42,17 +42,74 @@ export function RunPicker({ runs, current, onSelect }: { runs: Run[]; current?: 
             <option value="">All statuses</option>{states.map(v=><option key={v}>{v}</option>)}</select>
         </div>
         <div className="review-picker-results">
-          {matches.slice(offset,offset+PAGE_SIZE).map(run=><button type="button" key={run.id}
+          {matches.slice(offset,offset+PAGE_SIZE).map((run,index)=><Fragment key={run.id}>
+            {(index===0 || (run.state==="running") !== (matches[offset+index-1].state==="running")) &&
+              <h3 className="review-picker-group">{run.state==="running"?"Running":"Other experiments"}</h3>}
+            <button type="button"
             className={run.id===current?.id?"selected":""} aria-pressed={run.id===current?.id}
             onClick={()=>{onSelect(run.id);dialog.current?.close();}}>
             <span><strong>{run.name}</strong><small>{run.family} · Step {integer(run.step)}</small></span>
             <span className="review-picker-state"><i className={`review-dot ${run.state}`}/>{run.state}</span>
-          </button>)}
+          </button></Fragment>)}
           {!matches.length && <p className="review-empty">No experiments match these filters.</p>}
         </div>
         <footer><span role="status">{matches.length ? `${offset+1}–${Math.min(offset+PAGE_SIZE,matches.length)} of ${integer(matches.length)}` : "0 matches"}</span>
           <div><button type="button" className="review-control" disabled={!offset} onClick={()=>setPage(currentPage-1)}>Previous</button>
             <button type="button" className="review-control" disabled={offset+PAGE_SIZE>=matches.length} onClick={()=>setPage(currentPage+1)}>Next</button></div>
+        </footer>
+      </div>
+    </dialog>
+  </>;
+}
+
+type PanelOption<T extends string> = {
+  id: T; title: string; group: string; hint: string; icon: LucideIcon; open: boolean;
+};
+
+export function PanelPicker<T extends string>({ panels, onSelect }:
+  { panels: PanelOption<T>[]; onSelect: (id: T) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches = panels.filter(panel => words.every(word =>
+    `${panel.title} ${panel.group} ${panel.hint}`.toLowerCase().includes(word)));
+  const groups = [...new Set(matches.map(panel => panel.group))];
+  const choose = (id: T) => { dialog.current?.close(); onSelect(id); };
+  return <>
+    <button type="button" className="review-panel-picker" aria-haspopup="dialog"
+      onClick={()=>{setQuery("");dialog.current?.showModal();searchInput.current?.focus();}}>
+      <Plus size={17}/><span>Find a panel</span><Search size={14}/>
+    </button>
+    <dialog ref={dialog} className="review-dialog review-panel-dialog" aria-labelledby="review-panel-picker-title"
+      onClick={event=>{if(event.target===event.currentTarget)dialog.current?.close();}}>
+      <div className="review-dialog-content">
+        <header><h2 id="review-panel-picker-title">Find a panel</h2>
+          <button type="button" className="review-icon-button" aria-label="Close panel search" onClick={()=>dialog.current?.close()}><X size={17}/></button></header>
+        <div className="review-picker-filters"><label className="review-picker-search"><Search size={17}/>
+          <input ref={searchInput} aria-label="Search panels" value={query} placeholder="Try GPU, MAE, or checkpoints"
+            onChange={event=>setQuery(event.target.value)}
+            onKeyDown={event=>{
+              if(event.key==="Enter" && matches.length===1){
+                event.preventDefault();
+                choose(matches[0].id);
+              }
+            }} />
+        </label></div>
+        <div className="review-picker-results review-panel-options">
+          {groups.map(group=><section key={group}>
+            <h3 className="review-picker-group">{group}</h3>
+            {matches.filter(panel=>panel.group===group).map(({id,title,icon:Icon,hint,open})=>
+              <button type="button" key={id} onClick={()=>choose(id)}>
+                <Icon className="review-panel-option-icon" size={18}/>
+                <span className="review-panel-option-copy"><strong>{title}</strong><small>{hint}</small></span>
+                <span className="review-picker-state">{open?"Go to":"Add"}</span>
+              </button>)}
+          </section>)}
+          {!matches.length && <p className="review-empty">No panels match this search.</p>}
+        </div>
+        <footer><span role="status">{matches.length} {matches.length===1?"panel":"panels"}</span>
+          {words.length>0 && <button type="button" className="review-control" onClick={()=>{setQuery("");searchInput.current?.focus();}}>Clear search</button>}
         </footer>
       </div>
     </dialog>
