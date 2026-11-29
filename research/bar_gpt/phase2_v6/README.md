@@ -27,3 +27,10 @@ The laptop profile rebinds the data and W&B writer paths. It checks the original
 teacher, release, optimizer and traversal contract before the first update. It
 requires at least 24 GiB available RAM, 40 GiB free runtime disk and 16 GiB free
 GPU memory. Local W&B credentials are required to continue the existing run.
+
+The V2 validation breakdowns use signed basis points through ±5,000 bps,
+signed dollar moves, and eight starting-price bands. The legacy headline
+metrics still use their original definitions. The full-training distribution
+for the new bands is counted once during the first complete pass after
+migration and saved beside the original distribution. A stop mid-pass
+preserves committed census counts with the training cursor.

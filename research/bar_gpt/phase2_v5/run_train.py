@@ -307,7 +307,8 @@ def report_metrics(report, prefix):
     # Keep the complete cross-tab in the local report and marginals in W&B.
     headline = ("1s/h01/", "1s/h10/", "1m/h01/", "daily/h01/")
     return {prefix+k:v for k,v in report.items()
-            if ("/fine_move/" not in k and (prefix != "training_sample/" or "/" not in k))
+            if (not any(part in k for part in ("/fine_move/", "/fine_move_v2/", "/dollar_move/", "/price_summary/"))
+                and (prefix != "training_sample/" or "/" not in k))
             or (k.startswith(headline) and "/fine_move/-1/" in k)}
 
 
@@ -322,8 +323,10 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
     pass_total = args.pass_origins_total
     next_validation = ((step//args.validation_every)+1)*args.validation_every
     best = saved.get("best", float("inf")) if saved else float("inf")
+    move_version = getattr(args, "fine_move_diagnostics", 1)
+    census_key = "training_census_v2" if move_version == 2 else "training_census"
     census = (TrainingCensus(args.output, contract["data"]["hash"], pass_index,
-                             saved.get("training_census") if saved else None, cursor)
+                             saved.get(census_key) if saved else None, cursor, version=move_version)
               if training_sample is not None else None)
     counting = census is not None and census.active
     if saved:
@@ -336,13 +339,14 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                         windows=count, best=best, pass_index=pass_index,
                         pass_origins=pass_origins, schedule_candidates=candidates)
         if counting and census.pass_index == pass_index:
-            state["training_census"] = census.state()
+            state[census_key] = census.state()
         save_checkpoint(args.output/name, state)
     def stopped():
         return (args.output/"STOP").exists() or (args.output.parent/"STOP").exists()
     first, first_offset = cursor
     source = device_sessions(sessions(units, 0, first, args.workers,
-                                      count_targets=session_target_counts if counting else None),
+                                      count_targets=(lambda session: session_target_counts(session, version=move_version))
+                                      if counting else None),
                              teacher, args, metrics=False,
                              session_type=session_type)
     start = interval = time.perf_counter()

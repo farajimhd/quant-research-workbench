@@ -1,6 +1,8 @@
 """Read-only Phase 2 forecast monitor for the live V5 run."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from io import StringIO
 import json
 import math
 import os
@@ -18,7 +20,10 @@ from rich.text import Text
 
 from ..phase1_v29.panel import SolidBar, enable_virtual_terminal, maximize_console
 from .scroll_input import console_scroll_input
-from .move_diagnostics import CENTER, MOVE_EDGES, MOVE_LABELS as FINE_MOVE_LABELS, SLOT_NAMES
+from .move_diagnostics import (
+    CENTER, DOLLAR_LABELS, FINE_V2, MOVE_EDGES, MOVE_EDGES_BPS, MOVE_LABELS as FINE_MOVE_LABELS,
+    MOVE_LABELS_V2, PRICE_LABELS_V2, SLOT_NAMES,
+)
 
 HORIZONS = tuple(
     (frame, n)
@@ -96,7 +101,10 @@ class Reader:
         if manifest.get("arguments", {}).get("fine_move_diagnostics"):
             state["fine_move_diagnostics"] = True
             state["training_sample"] = self.read("training-sample-latest.json")
-            state["training_target_distribution"] = self.read("training-target-distribution.json")
+            state["training_target_distribution"] = (
+                self.read("training-target-distribution-v2.json") or
+                self.read("training-target-distribution.json")
+            )
         data = manifest.get("model", {}).get("data", {})
         if data.get("certificate"):
             cert = self.read(data["certificate"])
@@ -183,8 +191,8 @@ def forecast_table(report, prior, width, detailed):
     if width >= 225:
         columns += ["Vol MAE", "Trade #", "Bid size", "Ask size", "Small dir %", "Small skill %", "Flat MAE $"]
     if width >= 340:
-        columns += ["Bid dir %", "Ask dir %", "Up hit %", "Down hit %", ">0.5% dir", ">0.5% MAE",
-                    ">0.5% Base", "Large skill %"]
+        columns += ["Bid dir %", "Ask dir %", "Up hit %", "Down hit %", ">50 bps dir", ">50 bps MAE",
+                    ">50 bps Base", "Large skill %"]
     for label in columns:
         table.add_column(label, justify="right", no_wrap=True, min_width=len(label), ratio=1)
     for frame, n in HORIZONS if detailed else SUMMARY:
@@ -394,18 +402,30 @@ PRICE_LABELS = (
 )
 
 
+def move_layout(report):
+    version = report.get("move_grouping_version", report.get("grouping", {}).get("version"))
+    if version == 2:
+        return FINE_V2, MOVE_LABELS_V2, PRICE_LABELS_V2, len(MOVE_EDGES_BPS) + 1, "bps"
+    return "fine_move", FINE_MOVE_LABELS, tuple(label for _, label in PRICE_LABELS), CENTER, "%"
+
+
 def signed_move_summary(report, horizon):
     """Pool disjoint fine buckets using their actual pair counts."""
-    stem = f"{horizon}/trade/fine_move/-1"
-    counts = [report.get(f"{stem}/{i}/count", 0) for i in range(len(FINE_MOVE_LABELS))]
+    fine, labels, _, center, units = move_layout(report)
+    stem = f"{horizon}/trade/{fine}/-1"
+    counts = [report.get(f"{stem}/{i}/count", 0) for i in range(len(labels))]
     total = sum(counts)
-    cutoff = MOVE_EDGES.index(.5)
+    v2 = units == "bps"
+    cutoff = MOVE_EDGES.index(.5) + v2
+    limit = "50 bps" if v2 else "0.5%"
+    small = "≤50 bps" if v2 else "0.01–0.5%"
+    flat = "Exact flat" if v2 else "Near-flat ±0.01%"
     groups = (
-        ("Down >0.5%", range(0, CENTER - cutoff)),
-        ("Down 0.01–0.5%", range(CENTER - cutoff, CENTER)),
-        ("Near-flat ±0.01%", range(CENTER, CENTER + 1)),
-        ("Up 0.01–0.5%", range(CENTER + 1, CENTER + cutoff + 1)),
-        ("Up >0.5%", range(CENTER + cutoff + 1, len(counts))),
+        (f"Down >{limit}", range(0, center - cutoff)),
+        (f"Down {small}", range(center - cutoff, center)),
+        (flat, range(center, center + 1)),
+        (f"Up {small}", range(center + 1, center + cutoff + 1)),
+        (f"Up >{limit}", range(center + cutoff + 1, len(counts))),
     )
     for label, bins in groups:
         n = sum(counts[i] for i in bins)
@@ -415,7 +435,7 @@ def signed_move_summary(report, horizon):
             return sum(count * value for count, value in terms) / n if n and all(
                 value is not None for _, value in terms) else None
 
-        yield (label, n if f"{stem}/{CENTER}/count" in report else None,
+        yield (label, n if f"{stem}/{center}/count" in report else None,
                100 * n / total if total else None, average("direction_accuracy_pct"),
                average("close_mae"), average("persistence_close_mae"), average("signed_error"))
 
@@ -437,43 +457,51 @@ DETAIL_HORIZONS = tuple(f"{frame}/h{horizon:02d}" for frame, horizon in SUMMARY)
 
 
 def fine_move_panel(report, title, horizon):
+    fine, labels, _, center, units = move_layout(report)
     table = Table(box=None, padding=(0, 2), header_style="bold bright_white")
-    table.add_column("Actual signed move", no_wrap=True)
+    table.add_column(f"Actual move ({units})", no_wrap=True)
     for col in ("Pairs", "Share %", "Dir %", "MAE $", "Base $", "Skill %", "Bias $", "P90 ≥$"):
         table.add_column(col, justify="right")
-    stem = f"{horizon}/trade/fine_move/-1"
-    total = sum(report.get(f"{stem}/{i}/count", 0) for i in range(len(FINE_MOVE_LABELS)))
-    for i, label in enumerate(FINE_MOVE_LABELS):
+    stem = f"{horizon}/trade/{fine}/-1"
+    total = sum(report.get(f"{stem}/{i}/count", 0) for i in range(len(labels)))
+    for i, label in enumerate(labels):
         def value(key):
             return report.get(f"{stem}/{i}/{key}")
         n, error, base = (value(k) for k in ("count", "close_mae", "persistence_close_mae"))
-        table.add_row(move_label(label, i - CENTER), colored_number(n),
+        table.add_row(move_label(label, i - center), colored_number(n),
                       colored_number(100 * n / total if total and n is not None else None, ".2f"),
                       direction_hit(value("direction_accuracy_pct")), scored(error, base, ".4g"),
                       colored_number(base, ".4g", style="bright_blue"),
                       scored(skill_pct(error, base), 0, "+.1f", higher=True),
                       signed_number(value("signed_error")), colored_number(value("p90_lower"), ".4g"))
-    exact = report.get(f"{stem}/{CENTER}/exact_flat_count")
-    flat = report.get(f"{stem}/{CENTER}/predicted_near_flat_pct")
-    false_flat = (sum(report.get(f"{stem}/{i}/count", 0)
-                      * report.get(f"{stem}/{i}/predicted_near_flat_pct", 0)
-                      for i in range(len(FINE_MOVE_LABELS)) if i != CENTER)
-                  / (total-report[f"{stem}/{CENTER}/count"])
-                  if total > report.get(f"{stem}/{CENTER}/count", 0) else None)
-    note = Text.assemble("Exact flats ", colored_number(exact), " · Near-flat hit ",
-                         direction_hit(flat, "%"), " · False flat ", colored_number(false_flat, ".1f", "%"))
+    exact = report.get(f"{stem}/{center}/exact_flat_count")
+    flat = report.get(f"{stem}/{center}/direction_accuracy_pct")
+    outside = [i for i in range(len(labels)) if abs(i - center) > (units == "bps")]
+    outside_count = sum(report.get(f"{stem}/{i}/count", 0) for i in outside)
+    false_flat = (sum(report.get(f"{stem}/{i}/count", 0) * report.get(f"{stem}/{i}/predicted_near_flat_pct", 0)
+                      for i in outside) / outside_count if outside_count else None)
+    note = Text.assemble("Exact flats ", colored_number(exact), " · ",
+                         "Exact-flat hit " if units == "bps" else "Near-flat hit ", direction_hit(flat, "%"),
+                         " · False near-flat ", colored_number(false_flat, ".1f", "%"))
     return titled_panel(Group(table, note), title, expand=False)
 
 
-def move_by_price_panel(report, title, horizon, *, compact=False):
+def move_by_price_panel(report, title, horizon, *, compact=False, width=260, band_rows=None):
+    fine, labels, prices, center, units = move_layout(report)
+    if band_rows is None and width < 120 and len(prices) > 5:
+        # The wide eight-band table cannot fit a compact terminal as one row.
+        return Group(*(move_by_price_panel(report, f"{title} · {prices[lo]} to {prices[hi-1]}",
+                                           horizon, compact=True, width=width, band_rows=range(lo, hi))
+                       for lo, hi in ((0, 4), (4, len(prices)))))
+    indices = range(len(prices)) if band_rows is None else band_rows
     table = Table(box=None, padding=(0, 1 if compact else 2), header_style="bold bright_white")
-    table.add_column("Actual signed move")
-    for _, label in PRICE_LABELS:
-        table.add_column(label, justify="right")
-    for i, label in enumerate(FINE_MOVE_LABELS):
+    table.add_column(f"Actual move ({units})")
+    for band in indices:
+        table.add_column(prices[band], justify="right")
+    for i, label in enumerate(labels):
         cells = []
-        for band in range(len(PRICE_LABELS)):
-            key = f"{horizon}/trade/fine_move/{band}/{i}"
+        for band in indices:
+            key = f"{horizon}/trade/{fine}/{band}/{i}"
             n = report.get(f"{key}/count")
             hit = report.get(f"{key}/direction_accuracy_pct")
             skill = skill_pct(report.get(f"{key}/close_mae"), report.get(f"{key}/persistence_close_mae"))
@@ -482,30 +510,30 @@ def move_by_price_panel(report, title, horizon, *, compact=False):
                 skill_text.append("%")
             fields = (colored_number(n), direction_hit(hit, "%"), skill_text)
             cells.append(Text("\n" if compact else " / ").join(fields))
-        table.add_row(move_label(label, i - CENTER), *cells)
+        table.add_row(move_label(label, i - center), *cells)
     order = "pairs, direction hit, and MAE skill top to bottom" if compact else "pairs / direction hit / MAE skill"
     explanation = Text(f"Trade close · Each cell shows {order}.", style="dim")
     return titled_panel(Group(explanation, table), title, expand=False)
 
 
 def distribution_panel(report, title, horizon, *, census=False):
+    fine, labels, prices, center, units = move_layout(report)
     table = Table(box=None, padding=(0, 2), header_style="bold bright_white")
-    table.add_column("Actual signed move")
-    for _, label in PRICE_LABELS:
+    table.add_column(f"Actual move ({units})")
+    for label in prices:
         table.add_column(label, justify="right")
     counts = report.get("counts")
     slot = SLOT_NAMES.index(horizon)
     rows = []
-    for i in range(len(FINE_MOVE_LABELS)):
+    for i in range(len(labels)):
         if census:
-            values = [counts[slot][band][i] if counts else None for band in range(len(PRICE_LABELS))]
+            values = [counts[slot][band][i] if counts else None for band in range(len(prices))]
         else:
-            values = [report.get(f"{horizon}/trade/fine_move/{band}/{i}/count")
-                      for band in range(len(PRICE_LABELS))]
+            values = [report.get(f"{horizon}/trade/{fine}/{band}/{i}/count") for band in range(len(prices))]
         rows.append(values)
     largest = [max((n or 0 for n in band), default=0) for band in zip(*rows)]
-    for i, (label, values) in enumerate(zip(FINE_MOVE_LABELS, rows)):
-        table.add_row(move_label(label, i - CENTER), *(
+    for i, (label, values) in enumerate(zip(labels, rows)):
+        table.add_row(move_label(label, i - center), *(
             colored_number(n, style="bold bright_cyan" if n and n == peak else "cyan" if n else "dim")
             for n, peak in zip(values, largest)
         ))
@@ -516,6 +544,42 @@ def distribution_panel(report, title, horizon, *, census=False):
         header = (f"Step {num(report.get('step'))} · eligible trade pairs by starting price"
                   if report else "Pending the first completed report.")
     return titled_panel(Group(Text(header, style="dim"), table), title, expand=False)
+
+
+def price_summary_panel(report, title, horizon):
+    table = Table(box=None, padding=(0, 1), header_style="bold bright_white")
+    table.add_column("Starting price", no_wrap=True)
+    for label in ("Pairs", "Share %", "MAE $", "Base $", "MAE bps", "Base bps", "Skill %", "$ error %"):
+        table.add_column(label, justify="right", no_wrap=True)
+    stem = f"{horizon}/trade/price_summary"
+    counts = [report.get(f"{stem}/{i}/count") for i in range(len(PRICE_LABELS_V2))]
+    total = sum(n or 0 for n in counts)
+    for i, (label, n) in enumerate(zip(PRICE_LABELS_V2, counts)):
+        def field(name):
+            return report.get(f"{stem}/{i}/{name}")
+        error, base = field("close_mae"), field("persistence_close_mae")
+        bps, base_bps = field("mae_bps"), field("baseline_bps")
+        table.add_row(label, colored_number(n), colored_number(100 * n / total if total and n is not None else None, ".1f"),
+                      scored(error, base, ".4g"), colored_number(base, ".4g", style="bright_blue"),
+                      scored(bps, base_bps, ".3g"), colored_number(base_bps, ".3g", style="bright_blue"),
+                      scored(skill_pct(error, base), 0, "+.1f", higher=True),
+                      colored_number(field("error_share_pct"), ".1f"))
+    return titled_panel(table, title, expand=False)
+
+
+def dollar_move_panel(report, title, horizon):
+    table = Table(box=None, padding=(0, 1), header_style="bold bright_white")
+    table.add_column("Actual move ($)", no_wrap=True)
+    for label in ("Pairs", "Dir %", "MAE $", "Base $", "Skill %"):
+        table.add_column(label, justify="right", no_wrap=True)
+    for i, label in enumerate(DOLLAR_LABELS):
+        stem = f"{horizon}/trade/dollar_move/{i}"
+        error, base = report.get(f"{stem}/close_mae"), report.get(f"{stem}/persistence_close_mae")
+        table.add_row(move_label(label, i - len(DOLLAR_LABELS) // 2), colored_number(report.get(f"{stem}/count")),
+                      direction_hit(report.get(f"{stem}/direction_accuracy_pct")), scored(error, base, ".4g"),
+                      colored_number(base, ".4g", style="bright_blue"),
+                      scored(skill_pct(error, base), 0, "+.1f", higher=True))
+    return titled_panel(table, title, expand=False)
 
 
 def scope_row(panels, width, minimum):
@@ -554,14 +618,16 @@ def glossary():
         )),
         ("Move and price breakdowns", (
             ("Small dir % / Small skill %", "Actual moves greater than zero and at most 0.5% in magnitude. Direction gives up and down equal weight. Skill compares dollar MAE on those same rows."),
-            (">0.5% dir / Large skill %", "Actual moves above 0.5% in magnitude. Direction is the percentage called correctly, with each move weighted equally. Skill compares dollar MAE."),
-            (">0.5% MAE / >0.5% Base", "Dollar MAE of the forecast and last-close baseline on the same large moves."),
+            (">50 bps dir / Large skill %", "Actual moves above 50 bps in magnitude. Direction is the percentage called correctly, with each move weighted equally. Skill compares dollar MAE."),
+            (">50 bps MAE / >50 bps Base", "Dollar MAE of the forecast and last-close baseline on the same large moves."),
             ("Up hit % / Down hit %", "Among actual up moves and actual down moves, respectively, the share called correctly."),
             ("Flat MAE $", "Model dollar error when the actual close equals the last known close. Baseline MAE is zero."),
             ("Signed move rows", "Group by realized direction and magnitude relative to last known close. Dir % is the share called correctly within each row."),
             ("Price band rows", "Group by last known trade close at forecast time. Dir % is balanced origin direction accuracy within the band."),
             ("Breakdown columns", "Pairs shows group coverage. MAE $ is model dollar error, Base $ is baseline dollar error, and Skill % uses those same pairs."),
-            ("Fine signed moves", "The central ±0.01% band is near-flat for both actual and predicted moves. False flat is the share of non-flat targets predicted near-flat."),
+            ("Fine signed moves", "New reports use bps from last close (100 bps = 1%), with exact flat separate from nonzero moves within 1 bp. Direction uses the actual move sign. Legacy reports retain their percentage groups."),
+            ("Dollar moves", "Uses the actual close minus the last known close in dollars. Each nonzero interval includes its upper magnitude edge."),
+            ("Price summary", "MAE bps scales the error by each pair's starting close before averaging. Dollar error % is the band's share of the sum of absolute dollar errors."),
             ("Signed move summary", "Five groups pool the fine signed ranges by pair count. Dir % is the hit rate within each group. Small excludes the near-flat band."),
             ("Bias $ / P90 ≥$", "Bias is mean forecast minus actual close. P90 is the lower dollar edge of the histogram bin containing the 90th percentile absolute error."),
             ("Training reports", "Target distribution is counted once over a complete pass. Training forecast metrics score fixed sampled sessions with the end-of-pass checkpoint."),
@@ -612,7 +678,7 @@ def progress_bars(state, final, width):
     return table
 
 
-def render(snapshot, *, width, height, now=None, scrollable=False):
+def render(snapshot, *, width, height, now=None, scrollable=False, section="all"):
     state, checkpoint, development, final, manifest, training, prior = snapshot
     now = time.time() if now is None else now
     age = max(0, now - state.get("updated", now))
@@ -638,11 +704,13 @@ def render(snapshot, *, width, height, now=None, scrollable=False):
                                          f"loss {num(item.get('loss'), ',.3f')}",
                                          overflow="ellipsis", no_wrap=True)
                                     for scope, item in scopes))
+    if section == "live":
+        return Group(top, recent)
     notes = ("fixed end-of-pass sample", "held-out split", "end-of-pass held-out split")
     waits = ("Waiting for the end-of-pass training sample.",
              "Waiting for the first completed development evaluation.",
              "Waiting for the end-of-pass evaluation.")
-    views = [top, recent]
+    views = [] if section == "detail" else [top, recent]
     for (scope, item), note, wait in zip(scopes, notes, waits):
         views.append(eval_panel(item, prior if scope == "DEVELOPMENT" else {},
                                 f"{scope} · forecast performance · {note}", width, height >= 87, wait))
@@ -650,12 +718,14 @@ def render(snapshot, *, width, height, now=None, scrollable=False):
         horizons = DETAIL_HORIZONS
         fine = state.get("fine_move_diagnostics")
         if fine:
-            price_cross_tab = partial(move_by_price_panel, compact=width < 175)
+            price_cross_tab = partial(move_by_price_panel, compact=width < 260, width=width)
             # Cross-tab cells hold three numbers. Keep their panels stacked
             # until there is room for three fully populated tables.
             for make_panel, label, minimum in ((move_summary_panel, "signed move summary", 335),
+                                               (price_summary_panel, "price band summary", 350),
+                                               (dollar_move_panel, "signed dollar moves", 285),
                                                (fine_move_panel, "fine signed moves", 345),
-                                               (price_cross_tab, "price bands × signed moves", 480)):
+                                               (price_cross_tab, "price bands × signed moves", 720)):
                 for horizon in horizons:
                     frame, step_label = horizon.split("/h")
                     panels = [make_panel(item, f"{scope} · {label} · {frame} / {step_label}", horizon)
@@ -683,12 +753,14 @@ class ScrollViewport:
         self.offset = 0
         self.at_bottom = False
         self.lines = []
+        self.details = []
 
     def frame(self, console, content, actions=()):
         page = max(1, console.height - 1)
+        options = console.options.update(height=None)
         if content is not None:
-            self.lines = console.render_lines(content, console.options.update(height=None), new_lines=True)
-        lines = self.lines
+            self.lines = console.render_lines(content, options, new_lines=True)
+        lines = self.lines + self.details
         end = max(0, len(lines) - page)
         if self.at_bottom:
             self.offset = end
@@ -721,6 +793,15 @@ class ViewportFrame:
         yield self.footer
 
 
+def detail_lines(snapshot, size):
+    # Build new report pages off the input thread, without sharing the live
+    # console's rendering lock. The live console applies its own color policy.
+    console = Console(file=StringIO(), width=size.width, height=size.height, no_color=False)
+    body = render(snapshot, width=size.width, height=max(103, size.height),
+                  scrollable=True, section="detail")
+    return console.render_lines(body, console.options.update(height=None), new_lines=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
@@ -744,16 +825,19 @@ def main():
                       no_color=False if args.color and interactive else None)
     reader = Reader(args.run)
 
-    def frame(snapshot, scrollable=False):
+    def frame(snapshot, scrollable=False, section="all"):
         height = max(103, console.height) if scrollable else console.height
-        return render(snapshot, width=console.width, height=height, scrollable=scrollable)
+        return render(snapshot, width=console.width, height=height, scrollable=scrollable, section=section)
 
     if args.once or not console.is_terminal:
         console.print(frame(reader.snapshot(), scrollable=True))
         return
     try:
-        with console_scroll_input(vt) as navigation, Live(console=console, screen=vt, auto_refresh=False) as live:
+        with (console_scroll_input(vt) as navigation,
+              Live(console=console, screen=vt, auto_refresh=False) as live,
+              ThreadPoolExecutor(max_workers=1) as details):
             viewport = ScrollViewport()
+            details_job, job_key, detail_key = None, None, None
             frames = 0
             next_refresh = 0
             snapshot = reader.snapshot()
@@ -767,19 +851,40 @@ def main():
                     frames += 1
                 size = console.size
                 resized = size != last_size
-                if refresh or resized or actions:
+                body_ready = details_job is not None and details_job.done()
+                if refresh or resized or actions or body_ready:
                     # Scrolling reuses the rendered rows between one-second
                     # refreshes, so wheel input does not rebuild every table.
-                    content = frame(snapshot, scrollable=bool(navigation)) if refresh or resized else None
-                    live.update(viewport.frame(console, content, actions) if navigation else content, refresh=True)
+                    if navigation:
+                        content = frame(snapshot, scrollable=True, section="live") if refresh or resized else None
+                        state, _, dev, final, _, _, prior = snapshot
+                        sample = state.get("training_sample", {})
+                        census = state.get("training_target_distribution", {})
+                        reports = tuple((r.get("step"), r.get("move_grouping_version")) for r in (dev, final, sample))
+                        key = (size, state.get("fine_move_diagnostics"), reports,
+                               prior.get("step"), census.get("grouping_hash"))
+                        if body_ready:
+                            lines = details_job.result()
+                            if job_key == key:
+                                viewport.details = lines
+                                detail_key = key
+                            details_job = None
+                        if details_job is None and key != detail_key:
+                            details_job = details.submit(detail_lines, snapshot, size)
+                            job_key = key
+                        display = viewport.frame(console, content, actions)
+                    else:
+                        display = frame(snapshot)
+                    live.update(display, refresh=True)
                     last_size = size
                 if refresh and (frames == 1 or frames % 10 == 0):
                     receipt = dict(pid=os.getpid(), updated=time.time(), frames=frames,
                                    virtual_terminal=vt, alternate_screen=vt, scrollable=bool(navigation),
                                    columns=console.width, rows=console.height, scroll_offset=viewport.offset,
+                                   detail_rows=len(viewport.details),
                                    color_system=console.color_system, no_color=console.no_color)
                     (args.run / "forecast-panel-status.json").write_text(json.dumps(receipt), encoding="utf-8")
-                time.sleep(.06 if navigation else 1)
+                time.sleep(.025 if navigation else 1)
     except KeyboardInterrupt:
         pass
 

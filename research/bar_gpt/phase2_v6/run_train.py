@@ -159,7 +159,7 @@ def main():
                          pass_index=0, pass_origins=0, schedule_candidates=0)
             v5.save_checkpoint(checkpoint, saved)
         args.profile_sessions = 0
-        args.fine_move_diagnostics = True
+        args.fine_move_diagnostics = 2
         training_rows = units.rows.filter(units.rows["split"] == 0)
         training_rows = training_rows.sample(n=min(128, len(training_rows)), seed=20261127, shuffle=True)
         training_sample = UniqueRelease(units.root, training_rows)

@@ -10,7 +10,7 @@ PRICE_BANDS = ("lt1", "1_5", "5_20", "20_100", "ge100")
 
 class Metrics:
     def __init__(self, device, *, fine_moves=False):
-        self.fine_moves = MoveMetrics(device) if fine_moves else None
+        self.fine_moves = MoveMetrics(device, version=fine_moves) if fine_moves else None
         self.raw = torch.zeros((2, SLOTS, 18), dtype=torch.float64, device=device)
         self.directions = torch.zeros((3, SLOTS, 3, 9), dtype=torch.int64, device=device)
         self.persistence = torch.zeros((3, SLOTS, 3), dtype=torch.float64, device=device)

@@ -218,3 +218,36 @@ def test_fine_move_counts_soft_flat_and_price_census(tmp_path):
     resumed.commit(1, session)
     resumed.publish(2, 6)
     assert not TrainingCensus(tmp_path, "release", 2, None, (0, 0)).active
+
+
+def test_bps_dollars_and_census_reconcile(tmp_path):
+    from .data import Session
+    from .model import HORIZONS, SLOTS
+    from .move_diagnostics import FINE_V2, MOVE_LABELS_V2, MoveMetrics, TrainingCensus, session_target_counts
+    from ..v5.phase2_ar_shards.contract import BAR
+
+    pool = np.zeros(69, dtype=BAR)
+    pool["values"][:, 3] = [*([1000] * 64), 399, 1000, 1000.0625, 1500, 1600]
+    pool["valid"][:, 3] = True
+    targets = [np.repeat(np.arange(64, 69)[:, None], width, axis=1) for width in HORIZONS]
+    session = Session([pool] * 5, np.full((5, 5), 63), targets, np.arange(5), "test", 0)
+    session.diagnostic_counts = session_target_counts(session, version=2)
+    actual = torch.tensor(pool["values"][64:, 3].copy(), dtype=torch.float64)[:, None].expand(-1, SLOTS)
+    anchor = torch.full_like(actual, 1000)
+    stats = MoveMetrics("cpu", version=2)
+    stats.add(anchor, actual, anchor, torch.ones_like(anchor, dtype=torch.bool))
+    result = stats.result()
+    expected, exact = session.diagnostic_counts
+    stem = f"1s/h01/trade/{FINE_V2}/7"
+    counts = [result[f"{stem}/{i}/count"] for i in range(len(MOVE_LABELS_V2))]
+    assert counts == expected[0, 7].tolist()
+    assert [i for i, n in enumerate(counts) if n] == [0, 12, 13, 23, 24]
+    assert exact[0, 7] == 1
+    assert np.isclose(result["1s/h01/trade/price_summary/7/mae_bps"], (601 + .0625 + 500 + 600) * 2)
+    assert sum(v for k, v in result.items() if k.startswith("1s/h01/trade/dollar_move/") and
+               k.endswith("/count")) == 5
+    census = TrainingCensus(tmp_path, "release", 2, None, (0, 0), version=2)
+    census.commit(0, session)
+    census.publish(1, 5)
+    assert (tmp_path / "training-target-distribution-v2.json").is_file()
+    assert not TrainingCensus(tmp_path, "release", 3, None, (0, 0), version=2).active
