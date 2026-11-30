@@ -198,17 +198,19 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
     setSelectedDate(blocks[index][0]);
     setPicked("");
   };
+  // Fetch each saved origin once across timeframes. The evaluation file can
+  // roll while it is open, so changing tabs must not request that file again.
   const pathArgs = new URLSearchParams({ scope, step:String(samples?.step ?? report?.step ?? ""),
-    id:String(example?.path_id ?? ""), timeframe });
+    id:String(example?.path_id ?? ""), timeframe:"all" });
   const blockArgs = new URLSearchParams(pathArgs);
   blockArgs.set("id",String(origins[0]?.path_id ?? ""));
   pathArgs.set("context","0");
   pathArgs.set("side",side);
-  const block = useRead<ForecastBlock>(origins.length ? base+"/forecast-block?"+blockArgs : null, 0, blockKey);
-  const response = useRead<ForecastPath>(example ? base+"/forecast-path?"+pathArgs : null);
-  const path = response.data;
-  const chartTimeframe = block.data?.timeframe ?? timeframe;
-  const observedBars = block.data?.[side];
+  const block = useRead<Record<string, ForecastBlock>>(origins.length ? base+"/forecast-block?"+blockArgs : null, 0, blockKey);
+  const response = useRead<Record<string, ForecastPath>>(example ? base+"/forecast-path?"+pathArgs : null);
+  const frameBlock = block.data?.[timeframe];
+  const visiblePath = response.data?.[timeframe];
+  const observedBars = frameBlock?.[side];
   const observed = useMemo(() => {
     if (!observedBars) return null;
     // A missing observed candle must not remove its target clock from the forecast axis.
@@ -225,12 +227,12 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       volume:side==="trade" ? bars.map(bar=>({time:bar.price.time,value:bar.volume ?? NaN,color:volumeColor})) : [],
     };
   }, [observedBars,side,theme]);
-  const visiblePath = chartTimeframe===timeframe ? path : undefined;
   const predictionSaved = visiblePath?.prediction_saved ?? true;
   const inputEnd = visiblePath?.input_end;
+  const origin = visiblePath?.origin;
   const firstTarget = visiblePath?.outcomes.find(row=>row.actual)?.actual?.time;
-  const reference = useMemo(()=>inputEnd==null ? undefined :
-    {time:inputEnd,label:"Last completed input bar"},[inputEnd]);
+  const reference = useMemo(()=>origin==null ? undefined :
+    {time:origin,label:"Forecast origin",snapToCandle:false},[origin]);
   const forecast = useMemo(()=>(visiblePath?.outcomes ?? []).flatMap(row=>{
     const [open=null,high=null,low=null,close=null] = row.predicted;
     return row.actual ? [{time:row.actual.time,open,high,low,close}] : [];
@@ -242,13 +244,13 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
     const errors = outcomes.flatMap(row=>row.actual && row.close_error!=null ?
       [{time:row.actual.time,value:row.close_error}] : []);
     return {
-      timeframe:chartTimeframe, ...observed, regions:[], markers:[],
+      timeframe, ...observed, regions:[], markers:[],
       forecast_ohlc:series.forecast ? forecast : undefined,
       overlay_series:[],
       oscillator_series:predictionSaved && series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",
         color:"var(--canvas-link-orange)",opacity:0.52,lineWidth:1,axisTitle:"",lastValueVisible:false,data:errors}] : [],
     };
-  },[observed,visiblePath,chartTimeframe,predictionSaved,forecast,series]);
+  },[observed,visiblePath,timeframe,predictionSaved,forecast,series]);
   return <div className="review-origin">
     <div className="review-ticker-toolbar">
       <label>Evaluation <select aria-label="Evaluation" value={scope}
@@ -277,10 +279,10 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       onChange={e=>{setMatchBucket(e.target.checked);setPicked("");}} /> Limit origins to the selected price × move bucket</label>}
     {blockDate && <>
       <div className="review-ticker-toolbar review-ticker-constraints">
-        <span>Session candles · ET{block.data ? ` · ${integer(origins.length)} saved origins of ${integer(block.data.origin_count)} source clocks` : ""}</span>
-        {path && <span className="review-muted">Origin {clock.format(path.origin*1000)} ET</span>}
+        <span>Session candles · ET{frameBlock ? ` · ${integer(origins.length)} saved origins of ${integer(frameBlock.origin_count)} source clocks` : ""}</span>
+        {origin!=null && <span className="review-muted">Origin {clock.format(origin*1000)} ET</span>}
+        {inputEnd!=null && inputEnd!==origin && <span className="review-muted">Last completed {timeframe} bar {clock.format(inputEnd*1000)} ET</span>}
         {!origins.length && <span role="status">No saved forecast origins for this block at this step.</span>}
-        {origins.length>0 && chartTimeframe!==timeframe && !block.error && <span role="status">Loading {timeframe} candles…</span>}
         {predictionSaved ? <>
           <label><input type="checkbox" checked={series.forecast} onChange={e=>setSeries({...series,forecast:e.target.checked})}/>
             <span className="review-forecast-candle-key" aria-hidden="true"/> Forecast OHLC</label>
@@ -289,11 +291,11 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         </> : <span className="review-muted">This evaluation saved trade forecasts only.</span>}
       </div>
       <Suspense fallback={<p className="review-empty">Loading chart tools…</p>}>
-      <ChartPanel key={`${blockKey}:${chartTimeframe}`}
+      <ChartPanel key={`${blockKey}:${timeframe}`}
         persistedOnly toolbarVariant="compact" tickerEditable={false} fitOnReferenceChange={false}
-        preserveUserViewport preservedViewport={preservedViewport} initialFocusTime={firstTarget ?? inputEnd} oscillatorHeightScale={0.5}
+        preserveUserViewport preservedViewport={preservedViewport} initialFocusTime={firstTarget ?? origin} oscillatorHeightScale={0.5}
         showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen={false}
-        settingsStorageKey="experiment-review:forecast-chart" ticker={ticker ?? ""} timeframe={chartTimeframe}
+        settingsStorageKey="experiment-review:forecast-chart" ticker={ticker ?? ""} timeframe={timeframe}
         timeframes={frames} onTimeframeChange={setTimeframe} onTickerChange={()=>{}}
         onVisibleColumnsChange={()=>{}} visibleColumns={["error"]} featureOptions={[]} indicatorOptions={[]}
         toolbarActions={<div className="review-chart-nav">

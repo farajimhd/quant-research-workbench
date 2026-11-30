@@ -67,19 +67,13 @@ def chart(release, saved, timeframe, *, block=False, include_context=True, side=
     path = (release / session_path).resolve()
     if not path.is_relative_to(release):
         raise ValueError("Certified session escapes its release")
-    frame = next((index for index, (name, _) in enumerate(FRAMES) if name == timeframe), None)
-    if frame is None:
+    if timeframe != "all" and timeframe not in dict(FRAMES):
         raise ValueError("Unknown forecast timeframe")
     data = load_session(path, saved["sha"], path.stat().st_mtime_ns)
     origin = saved["origin_us"]
     row = int(np.searchsorted(data["clocks"], origin))
     if row >= len(data["clocks"]) or data["clocks"][row] != origin:
         raise ValueError("Forecast origin missing from certified session")
-    pool = data[f"pool{frame}"]
-    end = int(data["endpoints"][row, frame])
-    if end < 63 or int(pool[end]["end_us"]) > origin:
-        raise ValueError("Forecast context is not causal")
-
     def bar(record, offset=0):
         prices = record["values"][offset:offset+4]
         valid = record["valid"][offset:offset+4] & np.isfinite(prices)
@@ -88,31 +82,41 @@ def chart(release, saved, timeframe, *, block=False, include_context=True, side=
         volume = float(quantity) if record["valid"][offset+4] and np.isfinite(quantity) else None
         return dict(time=int(record["end_us"])/1e6, ohlc=values, volume=volume)
 
-    if block:
-        return dict(timeframe=timeframe, origin_count=len(data["clocks"]),
-                    **{side: [bar(record, offset) for record in pool]
-                       for side, offset in SIDE_OFFSETS.items()})
+    def frame_data(frame, name):
+        pool = data[f"pool{frame}"]
+        end = int(data["endpoints"][row, frame])
+        if end < 63 or int(pool[end]["end_us"]) > origin:
+            raise ValueError("Forecast context is not causal")
+        if block:
+            return dict(timeframe=name, origin_count=len(data["clocks"]),
+                        **{kind: [bar(record, offset) for record in pool]
+                           for kind, offset in SIDE_OFFSETS.items()})
 
-    offset = sum(width for _, width in FRAMES[:frame])
-    history = saved["ohlc"]
-    side_index = SIDE_OFFSETS[side] // 6
-    packed = isinstance(history, np.ndarray)
-    prediction_saved = packed or side == "trade"
-    outcome = []
-    for horizon, target in enumerate(data[f"target{frame}"][row], 1):
-        slot = offset+horizon-1
-        if packed:
-            predicted = [float(value) if np.isfinite(value) else None for value in history[slot, side_index]]
-        else:
-            predicted = history[slot] if prediction_saved else [None] * 4
-        actual = bar(pool[target], SIDE_OFFSETS[side]) if target >= 0 else None
-        if actual and actual["time"] * 1e6 <= origin:
-            raise ValueError("Forecast target does not follow its origin")
-        error = (predicted[3] - actual["ohlc"][3] if actual and predicted[3] is not None
-                 and actual["ohlc"][3] is not None else None)
-        outcome.append(dict(horizon=horizon, actual=actual, predicted=predicted, close_error=error))
-    result = dict(origin=origin/1e6, input_end=int(pool[end]["end_us"])/1e6, outcomes=outcome,
-                  prediction_saved=prediction_saved)
-    if include_context:
-        result["context"] = [bar(record, SIDE_OFFSETS[side]) for record in pool[end-63:end+1]]
-    return result
+        offset = sum(width for _, width in FRAMES[:frame])
+        history = saved["ohlc"]
+        side_index = SIDE_OFFSETS[side] // 6
+        packed = isinstance(history, np.ndarray)
+        prediction_saved = packed or side == "trade"
+        outcome = []
+        for horizon, target in enumerate(data[f"target{frame}"][row], 1):
+            slot = offset+horizon-1
+            if packed:
+                predicted = [float(value) if np.isfinite(value) else None for value in history[slot, side_index]]
+            else:
+                predicted = history[slot] if prediction_saved else [None] * 4
+            actual = bar(pool[target], SIDE_OFFSETS[side]) if target >= 0 else None
+            if actual and actual["time"] * 1e6 <= origin:
+                raise ValueError("Forecast target does not follow its origin")
+            error = (predicted[3] - actual["ohlc"][3] if actual and predicted[3] is not None
+                     and actual["ohlc"][3] is not None else None)
+            outcome.append(dict(horizon=horizon, actual=actual, predicted=predicted, close_error=error))
+        result = dict(origin=origin/1e6, input_end=int(pool[end]["end_us"])/1e6, outcomes=outcome,
+                      prediction_saved=prediction_saved)
+        if include_context:
+            result["context"] = [bar(record, SIDE_OFFSETS[side]) for record in pool[end-63:end+1]]
+        return result
+
+    if timeframe == "all":
+        return {name: frame_data(frame, name) for frame, (name, _) in enumerate(FRAMES)}
+    frame = next(index for index, (name, _) in enumerate(FRAMES) if name == timeframe)
+    return frame_data(frame, timeframe)

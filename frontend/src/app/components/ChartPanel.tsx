@@ -308,6 +308,8 @@ export type ChartReference = {
   label?: string;
   minuteOfDay?: number;
   sessionDate?: string;
+  /** Interpolate explicit timestamps between rendered bars when false. */
+  snapToCandle?: boolean;
   startTime?: number;
   time?: number;
 };
@@ -1730,7 +1732,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     if ((!preserveUserViewport || lockedViewportRef.current) && !fitOnReferenceChange && previousPayload !== payload && previousPayload?.candles === payload.candles
         && previousPayload.volume === payload.volume && viewportIdentityRef.current === viewportIdentity) {
       drawReferenceLine(priceChartRef.current, referenceLayerRef.current, payload.candles,
-        showReferenceLineRef.current ? referenceRef.current : null);
+        showReferenceLineRef.current ? referenceRef.current : null, previousTimelineRef.current);
       return;
     }
     if (viewportIdentityRef.current !== viewportIdentity) {
@@ -2251,7 +2253,8 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         false,
       );
     });
-    drawReferenceLine(chart, referenceLayerRef.current, currentPayload.candles, showReferenceLineRef.current ? referenceRef.current : null);
+    drawReferenceLine(chart, referenceLayerRef.current, currentPayload.candles,
+      showReferenceLineRef.current ? referenceRef.current : null, previousTimelineRef.current);
     drawPositionRanges(chart, candleRef.current, positionRangeLayerRef.current, currentPayload.candles, currentPayload.position_ranges ?? []);
     drawTimelineEvents(chart, timelineEventLayerRef.current, currentPayload.timeline_events ?? []);
   }
@@ -8924,7 +8927,8 @@ function drawPositionRanges(chart: IChartApi, series: ISeriesApi<"Candlestick"> 
   }
 }
 
-function drawReferenceLine(chart: IChartApi, layer: HTMLDivElement | null, candles: Candle[], reference?: ChartReference | null) {
+function drawReferenceLine(chart: IChartApi, layer: HTMLDivElement | null, candles: Candle[],
+  reference?: ChartReference | null, timeline: Array<{time: number}> = candles) {
   if (!layer) return;
   layer.innerHTML = "";
   if (!reference || !candles.length) return;
@@ -8951,7 +8955,9 @@ function drawReferenceLine(chart: IChartApi, layer: HTMLDivElement | null, candl
   }
   const referenceTime = resolveReferenceTime(reference, candles);
   if (referenceTime === null) return;
-  const coordinate = chart.timeScale().timeToCoordinate(referenceTime as Time);
+  const exact = chart.timeScale().timeToCoordinate(referenceTime as Time);
+  const coordinate = exact ?? (reference.snapToCandle === false
+    ? xForAnnotationTime(chart, referenceTime, timeline) : null);
   if (coordinate === null) return;
   // The reference overlay spans both price axes, while this coordinate starts at the plot edge.
   const visibleCoordinate = chart.priceScale("left").width() + coordinate - layer.offsetLeft;
@@ -8994,6 +9000,7 @@ function drawTimelineEvents(chart: IChartApi, layer: HTMLDivElement | null, even
 
 function resolveReferenceTime(reference: ChartReference, candles: Candle[]) {
   if (typeof reference.time === "number" && Number.isFinite(reference.time)) {
+    if (reference.snapToCandle === false) return reference.time;
     return candles[nearestCandleIndex(candles, reference.time)]?.time ?? reference.time;
   }
   if (!reference.sessionDate) return null;

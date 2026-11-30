@@ -62,6 +62,14 @@ def test_forecast_block_contains_all_sides_and_keeps_origin_targets(tmp_path):
     assert ask["outcomes"][1]["predicted"] == [None, 102., 102., 102.]
     assert ask["outcomes"][1]["close_error"] == 1
 
+    frame_paths = chart(tmp_path, paths["origin"], "all", include_context=False, side="trade")
+    frame_blocks = chart(tmp_path, paths["origin"], "all", block=True)
+    for name, width in FRAMES:
+        assert frame_paths[name] == chart(tmp_path, paths["origin"], name, include_context=False)
+        assert frame_paths[name]["origin"] == 65
+        assert len(frame_paths[name]["outcomes"]) == width
+        assert frame_blocks[name] == chart(tmp_path, paths["origin"], name, block=True)
+
 
 def test_incremental_journal_keeps_partial_record_and_replaces_step(tmp_path):
     run = tmp_path / "example"
