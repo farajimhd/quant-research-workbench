@@ -126,22 +126,29 @@ function candle(time: number, prices?: OHLC) {
   return [{time,open,high,low,close}];
 }
 
-export function OriginChart({ base, selection, theme }: { base: string; selection?: TickerSelection; theme: string }) {
-  const [timeframe, setTimeframe] = useState(selection?.horizon.split("/")[0] ?? "1s");
+export function OriginChart({ base, selection, reports, horizon, theme }: {
+  base: string; selection?: TickerSelection; reports: Evaluation[]; horizon: string; theme: string;
+}) {
+  const sampleHorizon = selection?.horizon ?? horizon;
+  const [scope, setScope] = useState(selection?.report.scope ?? "development");
+  const [instrument, setInstrument] = useState(selection?.instrument ?? "");
+  const [timeframe, setTimeframe] = useState(sampleHorizon.split("/")[0]);
   const [picked, setPicked] = useState("");
   const [series, setSeries] = useState({ forecast:true, errors:true });
   const [matchBucket, setMatchBucket] = useState(true);
-  const report = selection?.report;
-  const args = new URLSearchParams({ scope:report?.scope ?? "", step:String(report?.step ?? ""),
-    instrument:selection?.instrument ?? "", horizon:selection?.horizon ?? "" });
-  if (matchBucket && selection?.bucket) {
-    args.set("price", String(selection.bucket.price));
-    args.set("move", String(selection.bucket.move));
-  }
-  const source = useRead<Detail>(selection ? base+"/forecasts?"+args : null);
+  const report = reports.find(candidate=>candidate.scope===scope);
+  const args = new URLSearchParams({ scope, step:String(report?.step ?? ""), horizon:sampleHorizon });
+  const source = useRead<Detail>(report?.step!=null ? base+"/forecasts?"+args : null, 6000);
   const samples = source.data;
-  const available = useMemo(()=>[...(samples?.rows ?? [])].filter(row=>row.path_id)
-    .sort((a,b)=>Number(b.abs_error)-Number(a.abs_error)),[samples]);
+  const rows = useMemo(()=>(samples?.rows ?? []).filter(row=>row.path_id && row.ticker),[samples]);
+  const tickers = useMemo(()=>new Map(rows.map(row=>[String(row.instrument_key ?? row.ticker),String(row.ticker)] as const)
+    .sort((a,b)=>a[1].localeCompare(b[1]))),[rows]);
+  const selectedInstrument = instrument || tickers.keys().next().value || "";
+  const ticker = tickers.get(selectedInstrument) ?? (selection?.instrument===selectedInstrument ? selection?.ticker : undefined);
+  const bucket = selection?.report.scope===scope && selection.instrument===selectedInstrument ? selection.bucket : null;
+  const available = useMemo(()=>rows.filter(row=>String(row.instrument_key ?? row.ticker)===selectedInstrument &&
+      (!matchBucket || !bucket || (row.price_band===bucket.price && row.move_bin===bucket.move)))
+    .sort((a,b)=>Number(b.abs_error)-Number(a.abs_error)),[rows,selectedInstrument,matchBucket,bucket]);
   const example = available.find(row=>row.path_id===picked) ?? available[0];
   const pathArgs = new URLSearchParams({ scope:report?.scope ?? "", step:String(report?.step ?? ""),
     id:String(example?.path_id ?? ""), timeframe });
@@ -167,20 +174,33 @@ export function OriginChart({ base, selection, theme }: { base: string; selectio
       oscillator_series:series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",color,lineWidth:1,data:errors}] : [],
     };
   },[path,timeframe,series,theme]);
-  if (!selection) return <p className="review-empty">Choose a ticker in Ticker Explorer to open its forecast chart.</p>;
   return <div className="review-origin">
     <div className="review-ticker-toolbar">
-      <strong>{selection.ticker}</strong>
-      <span className="review-muted">{scopes.find(([scope])=>scope===report?.scope)?.[1]} · step {integer(report?.step)}</span>
-      {available.length>0 && <label>Sampled origin <select value={String(example?.path_id ?? "")} onChange={e=>setPicked(e.target.value)}>
+      <label>Evaluation <select aria-label="Evaluation" value={scope}
+        onChange={e=>{setScope(e.target.value);setInstrument("");setPicked("");}}>
+        {scopes.map(([value,label])=><option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <span className="review-muted">Latest saved · step {integer(report?.step)} · sampled at {sampleHorizon}</span>
+      <label>Ticker <select aria-label="Ticker" value={selectedInstrument} disabled={!tickers.size}
+        onChange={e=>{setInstrument(e.target.value);setPicked("");}}>
+        {selectedInstrument && !tickers.has(selectedInstrument) && <option value={selectedInstrument}>{ticker ?? "Selected ticker"}</option>}
+        {!selectedInstrument && <option value="">No sampled tickers</option>}
+        {[...tickers].map(([key,name])=><option key={key} value={key}>{name}</option>)}
+      </select></label>
+      {available.length>0 && <label>Sampled origin <select aria-label="Sampled origin"
+        value={String(example?.path_id ?? "")} onChange={e=>setPicked(e.target.value)}>
         {available.map(row=><option key={row.path_id} value={String(row.path_id)}>
           {clock.format(new Date(String(row.origin_at)))} ET · {number(Number(row.abs_error),4)} USD error
         </option>)}
       </select></label>}
     </div>
-    {!samples && <p className="review-empty">{source.error ?? "Loading sampled origins…"}</p>}
-    {samples && !available.length && <p className="review-empty">No chart-ready sampled origins for this ticker and selection.</p>}
-    {selection.bucket && <label><input type="checkbox" checked={matchBucket}
+    {!samples && <p className="review-empty">{source.error ??
+      (report ? "Loading sampled origins…" : "No report has been saved for this evaluation scope.")}</p>}
+    {samples && !available.length && <p className="review-empty">{!samples.available
+      ? "No forecast samples saved for this evaluation step."
+      : tickers.size ? "No sampled origins for this selection. Choose another ticker or clear the price × move filter."
+      : "No chart-ready samples at this horizon."}</p>}
+    {bucket && <label><input type="checkbox" checked={matchBucket}
       onChange={e=>{setMatchBucket(e.target.checked);setPicked("");}} /> Limit origins to the selected price × move bucket</label>}
     {example && <>
       <div className="review-ticker-toolbar review-ticker-constraints">
@@ -192,7 +212,7 @@ export function OriginChart({ base, selection, theme }: { base: string; selectio
       <Suspense fallback={<p className="review-empty">Loading chart tools…</p>}>
       <ChartPanel key={`${example.path_id}:${timeframe}`} persistedOnly toolbarVariant="compact" tickerEditable={false}
         showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen
-        settingsStorageKey="experiment-review:forecast-chart" ticker={selection.ticker} timeframe={timeframe}
+        settingsStorageKey="experiment-review:forecast-chart" ticker={ticker ?? ""} timeframe={timeframe}
         timeframes={frames} onTimeframeChange={setTimeframe} onTickerChange={()=>{}}
         onVisibleColumnsChange={()=>{}} visibleColumns={["forecast","error"]} featureOptions={[]} indicatorOptions={[]}
         reference={path?.context.at(-1) ? {time:path.context.at(-1)?.time,label:"Last completed input bar"} : undefined}

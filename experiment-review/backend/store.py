@@ -37,7 +37,7 @@ def get_json(path, limit=READ_LIMIT):
 def report_status(path, stamp):
     report = get_json(path)
     return {key: report.get(key) for key in
-            ("step", "data_pass", "origins", "sessions", "loss", "origins_per_second", "seconds")}
+            ("scope", "step", "data_pass", "origins", "sessions", "loss", "origins_per_second", "seconds")} if report else {}
 
 
 @lru_cache(maxsize=6)
@@ -220,7 +220,11 @@ class Store:
             name = path.name
             if not REPORT_NAME.fullmatch(name):
                 continue
-            report = get_json(artifact(folder, name))
+            path = artifact(folder, name)
+            try:
+                report = report_status(path, path.stat().st_mtime_ns)
+            except FileNotFoundError:
+                continue
             if not report:
                 continue
             scope = report.get("scope") or ("development" if name.startswith("development") else
@@ -257,8 +261,11 @@ class Store:
         fraction = done / total if left is not None else progress.get("pass_fraction")
         full = ((epoch - 1 + fraction) / epochs
                 if all(map(finite, (epoch, epochs, fraction))) and epochs > 0 else None)
+        completed_epochs = (max(0, min(epochs, epoch - 1 + int(finite(fraction) and fraction >= 1)))
+                            if finite(epoch) and finite(epochs) and epochs > 0 else None)
         if progress.get("state") == "complete":
             full = fraction = 1.0
+            completed_epochs = epochs
         rates = [rate for index, rate in self.recent(run, "train/origins_per_second")[:25]
                  if finite(step) and 0 <= step - index <= 1000 and rate > 0]
         live = progress.get("windows_per_second")
@@ -295,7 +302,8 @@ class Store:
             self.validation_counters[run] = (cycle, counter, confirmed)
         val_state = "complete" if finite(epoch) and final.get("data_pass") == epoch else "running" if cycle else "pending"
         result = dict(
-            overall=full, pass_fraction=fraction, pass_total=total, pass_done=done, origins_left=left,
+            overall=full, completed_epochs=completed_epochs, pass_index=epoch, epochs=epochs,
+            pass_fraction=fraction, pass_total=total, pass_done=done, origins_left=left,
             pass_eta=eta(left,typical), live_eta=eta(left,live), run_eta=eta(remaining,typical),
             train_live=live, train_median=median(rates) if len(rates)>=5 else None,
             loss=progress.get("loss"), lr=progress.get("learning_rate"), gpu=progress.get("gpu_util"),

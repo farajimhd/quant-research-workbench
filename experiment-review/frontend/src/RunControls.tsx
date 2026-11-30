@@ -4,7 +4,9 @@ import { integer, number, useRead, type Run } from "./data";
 
 const PAGE_SIZE = 12;
 
-export function RunPicker({ runs, current, onSelect }: { runs: Run[]; current?: Run; onSelect: (id: string) => void }) {
+export function RunPicker({ runs, current, follow, onSelect }: {
+  runs: Run[]; current?: Run; follow: boolean; onSelect: (id: string) => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -25,7 +27,8 @@ export function RunPicker({ runs, current, onSelect }: { runs: Run[]; current?: 
   return <>
     <button type="button" className="review-run-picker" aria-haspopup="dialog" aria-label="Browse experiments"
       disabled={!runs.length} onClick={()=>{dialog.current?.showModal();searchInput.current?.focus();}}>
-      <FolderSearch size={17}/><span><small>Selected experiment</small><strong>{current?.name ?? "Waiting for local runs"}</strong></span>
+      <FolderSearch size={17}/><span><small>{follow ? "Following active run" : "Selected experiment"}</small>
+        <strong>{current?.name ?? "Waiting for local runs"}</strong></span>
       <ChevronDown size={16}/>
     </button>
     <dialog ref={dialog} className="review-dialog" aria-labelledby="review-picker-title"
@@ -42,6 +45,10 @@ export function RunPicker({ runs, current, onSelect }: { runs: Run[]; current?: 
             <option value="">All statuses</option>{states.map(v=><option key={v}>{v}</option>)}</select>
         </div>
         <div className="review-picker-results">
+          <button type="button" className={follow ? "selected" : ""} aria-pressed={follow}
+            onClick={()=>{onSelect("");dialog.current?.close();}}>
+            <span><strong>Follow active run</strong><small>Open the latest running experiment automatically</small></span>
+          </button>
           {matches.slice(offset,offset+PAGE_SIZE).map((run,index)=><Fragment key={run.id}>
             {(index===0 || (run.state==="running") !== (matches[offset+index-1].state==="running")) &&
               <h3 className="review-picker-group">{run.state==="running"?"Running":"Other experiments"}</h3>}
@@ -117,6 +124,7 @@ export function PanelPicker<T extends string>({ panels, onSelect }:
 }
 
 type Status = {
+  completed_epochs?: number; pass_index?: number; epochs?: number;
   overall?: number; pass_fraction?: number; pass_total?: number; pass_done?: number; origins_left?: number;
   train_live?: number; train_median?: number; loss?: number; lr?: number; gpu?: number; gpu_mib?: number; power?: number;
   saved?: number; updated?: number; pass_eta?: number; live_eta?: number; run_eta?: number;
@@ -149,12 +157,14 @@ function Metrics({ title, items }: { title: string; items: [string, string][] })
 export function RunProgress({ run, onClose }: { run?: Run; onClose: () => void }) {
   const source=useRead<Status>(run ? `/api/runs/${run.id}/status` : null,2000);
   const s=source.data;
+  const pass=s?.pass_index ?? run?.pass_index;
+  const epochs=s?.epochs ?? run?.passes;
   const rate=(n?: number|null)=>n==null?"—":integer(Math.round(n))+" origins/s";
   const evaluation=s?.evaluation;
   const state=s?.validation_state;
   const valPercentage=state==="complete"?1:state==="pending"?0:
     s?.validation_done!=null && s.validation_sessions ? s.validation_done/s.validation_sessions : undefined;
-  const valLabel=state==="complete"?`Complete · pass ${integer(run?.pass_index)}`:state==="running"?
+  const valLabel=state==="complete"?`Complete · pass ${integer(pass)}`:state==="running"?
     (s?.validation_done==null?"Waiting for first count":`${integer(s.validation_done)} / ${integer(s.validation_sessions)} sessions`):
     (s?.validation_sessions==null?"Waiting for coverage":`Pending · ${integer(s.validation_sessions)} sessions`);
   const age=s?.updated==null?undefined:Math.max(0,Date.now()/1000-s.updated);
@@ -170,10 +180,12 @@ export function RunProgress({ run, onClose }: { run?: Run; onClose: () => void }
     {!run ? <p className="review-empty">Select an experiment to see its progress.</p> :
       <div className="review-progress-body">
         <section className="review-progress-primary">
-          <ProgressRow label="Overall training" value={s?.overall} detail={run.passes!=null?`${integer(run.passes)} planned passes`:"No pass total reported"}/>
+          <ProgressRow label="Overall training" value={s?.overall}
+            detail={s?.completed_epochs!=null && epochs!=null
+              ? `${integer(s.completed_epochs)} of ${integer(epochs)} epochs completed` : "Waiting for epoch count"}/>
           <ProgressRow label="Current pass" value={s?.pass_fraction ?? run.fraction}
-            detail={s?.pass_total!=null?`${integer(s.pass_done)} / ${integer(s.pass_total)} origins · pass ${integer(run.pass_index)} of ${integer(run.passes)}`:
-              `Pass ${integer(run.pass_index)} of ${integer(run.passes)}`}/>
+            detail={s?.pass_total!=null?`${integer(s.pass_done)} / ${integer(s.pass_total)} origins · pass ${integer(pass)} of ${integer(epochs)}`:
+              `Pass ${integer(pass)} of ${integer(epochs)}`}/>
           <ProgressRow label="Full validation" value={valPercentage} detail={valLabel}/>
         </section>
         <div className="review-progress-readouts">

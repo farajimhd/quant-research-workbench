@@ -104,6 +104,7 @@ def test_progress_uses_current_validation_cycle(tmp_path):
     identity = store.summaries()[0]["id"]
     initial = store.status(identity)
     assert initial["overall"] == pytest.approx(.28)
+    assert (initial["completed_epochs"], initial["pass_index"], initial["epochs"]) == (1, 2, 5)
     assert initial["pass_eta"] == 12
     assert initial["run_eta"] == 72
     assert initial["next_step"] == 20
@@ -120,3 +121,11 @@ def test_progress_uses_current_validation_cycle(tmp_path):
     progress["updated"] -= 60
     path.write_text(json.dumps(progress))
     assert store.status(identity)["pass_eta"] is None
+
+    progress.update(pass_origins_done=1000)
+    path.write_text(json.dumps(progress))
+    assert store.status(identity)["completed_epochs"] == 2
+
+    progress.update(state="complete", epoch=5)
+    path.write_text(json.dumps(progress))
+    assert store.status(identity)["completed_epochs"] == 5

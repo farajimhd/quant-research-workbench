@@ -31,17 +31,20 @@ function App() {
   const [opened, setOpened] = useLocal<Id[]>("experiment-review:open",defaults);
   const [progressOpen, setProgressOpen] = useLocal("experiment-review:progress-open",true);
   const [layouts, setLayouts] = useLocal<Partial<Record<Id, WorkspaceWindowLayout>>>("experiment-review:layout",{});
-  const [runId, setRun] = useLocal("experiment-review:run","");
+  const [runId, setRun] = useLocal<string>("experiment-review:selected-run","");
   const [reportId, setReport] = useState("");
   const [horizon, setHorizon] = useLocal("experiment-review:horizon","1s/h01");
   const [bucket, setBucket] = useState<Bucket|null>(null);
-  const [tickerSelection, setTickerSelection] = useState<TickerSelection>();
+  const [tickerSelection, setTickerSelection] = useState<{runId: string; value: TickerSelection}>();
   const [focus, setFocus] = useState<Id | "progress">();
   const [width, setWidth] = useState(0);
   const canvas = useRef<HTMLDivElement>(null);
   const runQuery = useRead<Run[]>("/api/runs",4000);
   const runs = runQuery.data ?? [];
-  const run = runs.find(r=>r.id===runId) ?? runs.find(r=>r.name==="phase2-v6-bar-cache-full20-01") ?? runs[0];
+  const pinnedRun = runs.find(r=>r.id===runId);
+  const run = pinnedRun ?? [...runs].sort((a,b)=>Number(b.state==="running")-Number(a.state==="running") ||
+    (b.updated ?? 0)-(a.updated ?? 0))[0];
+  const chartSelection = tickerSelection?.runId===run?.id ? tickerSelection?.value : undefined;
   const base = run ? "/api/runs/"+run.id : "";
   const reports = useRead<Evaluation[]>(base ? base+"/reports" : null,6000).data ?? [];
   const selected = reports.find(r=>r.id===reportId) ?? reports[0];
@@ -122,8 +125,9 @@ function App() {
         setHorizon={h=>{setHorizon(h);setBucket(null);}} />
     </>;
     if (id==="tickers") return <TickerExplorer key={run.id} base={base} reports={reports} selected={selected} horizon={horizon} bucket={bucket}
-      open={selection=>{setTickerSelection(selection);openPanel("origin-chart");}} />;
-    if (id==="origin-chart") return <OriginChart key={JSON.stringify(tickerSelection)} base={base} selection={tickerSelection} theme={theme} />;
+      open={selection=>{setTickerSelection({runId:run.id,value:selection});openPanel("origin-chart");}} />;
+    if (id==="origin-chart") return <OriginChart key={run.id+JSON.stringify(chartSelection)}
+      base={base} selection={chartSelection} reports={reports} horizon={horizon} theme={theme} />;
     if (id==="forecasts") return <Evidence base={base} kind={id} report={selected} horizon={horizon} bucket={bucket} />;
     if (id==="comparison") return <Comparison run={run} runs={runs} theme={theme} />;
     return <RunLogs run={run} />;
@@ -144,7 +148,7 @@ function App() {
       </div>
     </header>
     <section className="review-toolbar" aria-label="Workspace controls">
-      <RunPicker runs={runs} current={run} onSelect={selectRun}/>
+      <RunPicker runs={runs} current={run} follow={!pinnedRun} onSelect={selectRun}/>
       <div className="review-toolbar-actions">
       <PanelPicker panels={catalog} onSelect={openPanel}/>
       <button className="button secondary compact review-reset" onClick={()=>{setOpened(defaults);setProgressOpen(true);setLayouts({});}}>
