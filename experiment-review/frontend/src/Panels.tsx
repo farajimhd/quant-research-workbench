@@ -1,10 +1,44 @@
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { CurveChart } from "./Chart";
 import { integer, number, value, useLocal, useRead, movesV1, movesV2, pricesV2,
   type Run, type Report, type Evaluation, type Points, type Detail } from "./data";
 
 export type Bucket = { price: number; move: number };
 const PRIMARY_KEYS = ["development/loss", "validation/loss", "train/loss", "train/origins_per_second", "train/learning_rate"];
+const DOLLAR_BANDS = ["<−5","−5 to −1","−1 to −.25","−.25 to −.05","−.05 to −.01","−.01 to 0","Exact flat",
+  "0 to +.01","+.01 to +.05","+.05 to +.25","+.25 to +1","+1 to +5",">+5"];
+const DIRECTION_CLASSES = 3; // The forecast reducer compares down, flat, and up.
+const RAW_PRICE_MAE = /^raw_mae\/[^/]+\/(?:trade|bid|ask)_(?:open|high|low|close)$/;
+
+function scoreColor(score: number | undefined, reference: number) {
+  if (score === undefined || Math.abs(score-reference) < 1e-9) return "";
+  return score > reference ? "review-score-positive" : "review-score-negative";
+}
+
+type ErrorRange = { min: number; max: number };
+
+function errorRange(values: (number | undefined)[]): ErrorRange | undefined {
+  const measured = values.filter((value): value is number => value !== undefined && Number.isFinite(value));
+  if (measured.length) return { min:Math.min(...measured), max:Math.max(...measured) };
+}
+
+function errorColor(error: number | undefined, baseline: number | undefined, range?: ErrorRange) {
+  if (error === undefined) return {};
+  if (baseline !== undefined) return { className:scoreColor(baseline-error,0) };
+  if (!range || range.min===range.max) return {};
+  return {
+    className:"review-error-spectrum",
+    style:{ "--review-error-position":`${100*(error-range.min)/(range.max-range.min)}%` } as CSSProperties,
+  };
+}
+
+function ErrorLegend({ range, unit }: { range?: ErrorRange; unit: "$" | "bps" }) {
+  if (!range || range.min===range.max) return null;
+  const format = (error: number) => unit==="$" ? `$${number(error,4)}` : `${number(error,4)} bps`;
+  return <span className="review-spectrum-legend" aria-label="MAE scale for cells without a baseline">
+    <span>{format(range.min)}</span><i aria-hidden="true"/><span>{format(range.max)}</span>
+  </span>;
+}
 
 export function Curves({ base, theme, select }: { base: string; theme: string; select?: (step: number) => void }) {
   const keys = useRead<string[]>(base ? base + "/metrics" : null, 6000).data ?? [];
@@ -50,6 +84,20 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
   const base = `${horizon}/trade/`;
   const mae = value(report, base+"comparable_close_mae");
   const baseline = value(report, base+"persistence_close_mae");
+  const visibleView = v2 ? view : "heatmap";
+  const cellPrefixes = visibleView==="dollars" ? DOLLAR_BANDS.map((_,i)=>base+`dollar_move/${i}/`)
+    : visibleView==="prices" ? prices.map((_,i)=>base+`price_summary/${i}/`)
+    : moves.flatMap((_,move)=>prices.map((_,price)=>base+`${stem}/${price}/${move}/`));
+  const range = errorRange(cellPrefixes.map(prefix=>value(report,prefix+"close_mae")));
+  const bpsRange = visibleView==="prices" ? errorRange(cellPrefixes.map(prefix=>value(report,prefix+"mae_bps"))) : undefined;
+  const lacksBaseline = (field: string, reference: string) => cellPrefixes.some(prefix=>
+    value(report,prefix+field)!==undefined && value(report,prefix+reference)===undefined);
+  const directionThreshold = 100/DIRECTION_CLASSES;
+  const showDirection = visibleView==="dollars" || (visibleView==="heatmap" && metric==="direction_accuracy_pct");
+  const showError = visibleView!=="heatmap" || metric==="close_mae";
+  const scalarRows = horizons.length ? [] : Object.entries(report ?? {})
+    .filter((entry): entry is [string,number]=>typeof entry[1]==="number" && entry[0]!=="step").slice(0,100);
+  const rawPriceRange = errorRange(scalarRows.filter(([key])=>RAW_PRICE_MAE.test(key)).map(([,error])=>error));
   return <>
     <div className="review-panel-controls">
       <label>Evaluation <select aria-label="Evaluation" value={reportId} onChange={e => onSelect(e.target.value)}>
@@ -57,36 +105,69 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
       </select></label>
       <label>Horizon <select aria-label="Horizon" value={horizon} onChange={e => setHorizon(e.target.value)}>
         {[...new Set([horizon,...horizons])].map(k => <option key={k}>{k}</option>)}</select></label>
-      <label>Show <select aria-label="Displayed metric" value={metric} onChange={e => setMetric(e.target.value)}>
+      {visibleView==="heatmap" && <label>Show <select aria-label="Displayed metric" value={metric} onChange={e => setMetric(e.target.value)}>
         <option value="skill">MAE skill (%)</option><option value="direction_accuracy_pct">Direction hit (%)</option>
         <option value="close_mae">MAE ($)</option><option value="count">Pairs</option>
-      </select></label>
+      </select></label>}
       {v2 && <label>View <select aria-label="View" value={view} onChange={e=>setView(e.target.value)}>
         <option value="heatmap">Price × bps</option><option value="dollars">Dollar moves</option>
         <option value="prices">Price summary</option></select></label>}
     </div>
     <div className="review-evidence">
       <span>Step <b>{integer(selected?.step)}</b></span><span>Origins <b>{integer(selected?.origins)}</b></span>
-      <span>Model MAE <b>${number(mae,4)}</b></span><span>Last-close MAE <b>${number(baseline,4)}</b></span>
+      <span>Model MAE <b {...errorColor(mae,baseline)}>{mae===undefined ? "—" : `$${number(mae,4)}`}</b></span>
+      <span>Last-close MAE <b>{baseline===undefined ? "—" : `$${number(baseline,4)}`}</b></span>
     </div>
-    {!horizons.length ? (report ? <div className="review-table-scroll"><table className="review-table"><thead><tr>
-      <th>Evaluation metric</th><th>Value</th></tr></thead><tbody>{Object.entries(report)
-        .filter(([key,v])=>typeof v==="number" && key!=="step").slice(0,100).map(([key,v])=><tr key={key}>
-          <th>{key}</th><td>{number(v as number,5)}</td></tr>)}</tbody></table></div>
+    {horizons.length>0 && (showDirection || showError || metric==="skill" && visibleView==="heatmap") &&
+      <div className="review-breakdown-key">
+        {showDirection && <span>Direction · down, flat, up · green above <strong>33⅓%</strong>, red below</span>}
+        {showError && <>
+          <span>MAE · green below last-close MAE, red above</span>
+          {(lacksBaseline("close_mae","persistence_close_mae") || lacksBaseline("mae_bps","baseline_bps")) &&
+            <span className="review-spectrum-legend">Without a baseline
+              {lacksBaseline("close_mae","persistence_close_mae") && <ErrorLegend range={range} unit="$"/>}
+              {lacksBaseline("mae_bps","baseline_bps") && <ErrorLegend range={bpsRange} unit="bps"/>}
+            </span>}
+        </>}
+        {metric==="skill" && visibleView==="heatmap" && <span>Skill · <strong>0%</strong> ties last close</span>}
+      </div>}
+    {!horizons.length ? (report ? <>
+      {(rawPriceRange || scalarRows.some(([key])=>key.endsWith("/moving_direction_pct"))) &&
+        <div className="review-breakdown-key">
+          {scalarRows.some(([key])=>key.endsWith("/moving_direction_pct")) && <span>Moving direction · <strong>50%</strong> reference</span>}
+          {rawPriceRange && <span className="review-spectrum-legend">Raw price MAE <ErrorLegend range={rawPriceRange} unit="$"/></span>}
+        </div>}
+      <div className="review-table-scroll"><table className="review-table"><thead><tr>
+        <th>Evaluation metric</th><th>Value</th></tr></thead><tbody>{scalarRows.map(([key,v])=><tr key={key}>
+          <th>{key}</th><td {...(RAW_PRICE_MAE.test(key) ? errorColor(v,undefined,rawPriceRange)
+            : {className:key.endsWith("/moving_direction_pct") ? scoreColor(v,50) : undefined})}>
+            {number(v,5)}</td></tr>)}</tbody></table></div>
+      </>
       : <p className="review-empty">No saved evaluation is available for this run.</p>)
-    : view==="dollars" && v2 ? <div className="review-table-scroll"><table className="review-table"><thead><tr>
+    : visibleView==="dollars" ? <div className="review-table-scroll"><table className="review-table"><thead><tr>
       <th>Actual move ($)</th><th>Pairs</th><th>Direction %</th><th>MAE $</th><th>Baseline $</th></tr></thead>
-      <tbody>{["<−5","−5 to −1","−1 to −.25","−.25 to −.05","−.05 to −.01","−.01 to 0","Exact flat",
-        "0 to +.01","+.01 to +.05","+.05 to +.25","+.25 to +1","+1 to +5",">+5"].map((label,i) => {
-        const prefix=base+`dollar_move/${i}/`;
-        return <tr key={label}><th>{label}</th>{["count","direction_accuracy_pct","close_mae","persistence_close_mae"].map((field,j) =>
-          <td key={field}>{number(value(report,prefix+field),j===0?0:4)}</td>)}</tr>;
+      <tbody>{DOLLAR_BANDS.map((label,i) => {
+        const prefix=cellPrefixes[i];
+        const direction = value(report,prefix+"direction_accuracy_pct");
+        const error = value(report,prefix+"close_mae"), ref = value(report,prefix+"persistence_close_mae");
+        return <tr key={label}><th>{label}</th><td>{integer(value(report,prefix+"count"))}</td>
+          <td className={scoreColor(direction,directionThreshold)}>{number(direction,1)}</td>
+          <td {...errorColor(error,ref,range)}>{number(error,4)}</td><td>{number(ref,4)}</td></tr>;
       })}</tbody></table></div>
-    : view==="prices" && v2 ? <div className="review-table-scroll"><table className="review-table"><thead><tr>
+    : visibleView==="prices" ? <div className="review-table-scroll"><table className="review-table"><thead><tr>
       <th>Starting price</th><th>Pairs</th><th>MAE $</th><th>Base $</th><th>MAE bps</th><th>Base bps</th><th>Dollar error %</th>
-    </tr></thead><tbody>{prices.map((price,i)=><tr key={price}><th>{price}</th>{[
-      "count","close_mae","persistence_close_mae","mae_bps","baseline_bps","error_share_pct",
-    ].map((field,j)=><td key={field}>{number(value(report,base+`price_summary/${i}/`+field),j===0?0:4)}</td>)}</tr>)}</tbody></table></div>
+    </tr></thead><tbody>{prices.map((price,i)=>{
+      const prefix=cellPrefixes[i];
+      const error=value(report,prefix+"close_mae"), ref=value(report,prefix+"persistence_close_mae");
+      const bps=value(report,prefix+"mae_bps"), bpsRef=value(report,prefix+"baseline_bps");
+      const share=value(report,prefix+"error_share_pct");
+      return <tr key={price}><th>{price}</th><td>{integer(value(report,prefix+"count"))}</td>
+        <td {...errorColor(error,ref,range)}>{number(error,4)}</td><td>{number(ref,4)}</td>
+        <td {...errorColor(bps,bpsRef,bpsRange)}>{number(bps,4)}</td><td>{number(bpsRef,4)}</td>
+        <td className={share===undefined ? undefined : "review-error-share"}
+          style={{"--review-error-position":`${share ?? 0}%`} as CSSProperties}
+          title="Share of total absolute dollar error">{number(share,1)}</td></tr>;
+    })}</tbody></table></div>
     : <div className="review-table-scroll"><table className="review-table review-heatmap">
       <thead><tr><th>Actual move (bps)</th>{prices.map(p => <th key={p}>{p}</th>)}</tr></thead>
       <tbody>{moves.map((m, move) => <tr key={m}><th>{m}</th>{prices.map((p, price) => {
@@ -96,9 +177,12 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
         const score = ref && err !== undefined ? 100*(1-err/ref) : undefined;
         const shown = metric === "skill" ? score : value(report,prefix+metric);
         const picked = bucket?.move === move && bucket.price === price;
-        return <td key={p} className={score === undefined || metric !== "skill" ? "" : score < 0 ? "under" : score > 0 ? "over" : ""}>
+        const color = metric==="close_mae" ? errorColor(shown,ref,range)
+          : { className:metric==="skill" ? scoreColor(shown,0)
+            : metric==="direction_accuracy_pct" ? scoreColor(shown,directionThreshold) : undefined };
+        return <td key={p} {...color}>
           <button type="button" disabled={!n} aria-pressed={picked} onClick={() => setBucket(picked ? null : { price,move })}
-            title={`${p} · ${m} bps · ${integer(n)} pairs · ${number(score,1)}% skill`}>{number(shown,metric==="count"?0:metric==="close_mae"?4:1)}</button>
+            title={`${p} · ${m} bps · ${integer(n)} pairs${score===undefined?"":` · ${number(score,1)}% skill`}`}>{number(shown,metric==="count"?0:metric==="close_mae"?4:1)}</button>
         </td>;
       })}</tr>)}</tbody></table></div>}
     <p className="review-muted">{v2 ? "Exact flat is separate from nonzero moves inside 1 bp." : "Legacy buckets are displayed in bps. The center includes moves within ±1 bp."}

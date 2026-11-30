@@ -78,8 +78,27 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
 .review-heatmap td { padding:2px; }
 .review-heatmap button { font:inherit; color:inherit; width:100%; text-align:right; padding:2px 5px; border:1px solid transparent; background:transparent; border-radius:4px; cursor:pointer; }
 .review-heatmap button:disabled { color:var(--muted-foreground); cursor:default; }
-.review-heatmap td.over { background:var(--badge-success-bg); color:var(--badge-success-fg); }
-.review-heatmap td.under { background:var(--badge-danger-bg); color:var(--badge-danger-fg); }
+.review-score-positive { background:var(--badge-success-bg); color:var(--badge-success-fg); }
+.review-score-negative { background:var(--badge-danger-bg); color:var(--badge-danger-fg); }
+.review-evidence b.review-score-positive { color:var(--badge-success-fg); }
+.review-evidence b.review-score-negative { color:var(--badge-danger-fg); }
+.review-error-spectrum {
+  --review-mae-low:color-mix(in oklab, var(--success) 24%, var(--card));
+  --review-mae-high:color-mix(in oklab, var(--danger) 24%, var(--card));
+  background:color-mix(in oklab, var(--review-mae-high) var(--review-error-position), var(--review-mae-low));
+}
+.review-error-share {
+  --review-error-fill:color-mix(in oklab, var(--metric-accent-2) 16%, var(--card));
+  background:linear-gradient(to right, var(--review-error-fill) var(--review-error-position), transparent 0);
+}
+.review-breakdown-key, .review-spectrum-legend {
+  display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px;
+}
+.review-breakdown-key { color:var(--muted-foreground); font-size:.75rem; margin:0 0 8px; }
+.review-spectrum-legend i {
+  inline-size:4.5rem; block-size:.5rem; border-radius:var(--radius-control);
+  background:linear-gradient(to right in oklab, var(--success), var(--danger));
+}
 .review-heatmap button[aria-pressed=true] { border-color:var(--focus-ring); font-weight:700; }
 .review-facts { display:grid; grid-template-columns:auto 1fr; gap:7px 12px; margin:0; }
 .review-facts dt { color:var(--muted-foreground); }
