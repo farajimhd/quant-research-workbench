@@ -16,9 +16,9 @@ Read `../doc/02-architecture.md`, `../doc/06-trading-broker.md`, and
   revision and derived `arte` bar/indicator/V7 generation identities.
 - Keep account cash, allocation, risk, margin, currency, instrument, and mode
   permissions separate per account. No UI selection may grant broker access.
-- Laptop and workstation profiles carry explicit approved resource, retention,
-  latency, queue, ClickHouse, and runtime-root budgets. Validate the selected
-  profile against the host; never silently resize it or fall back to another
-  path. Do not invent production numeric settings before measurement.
+- The laptop profile declares explicit approved resource, retention, latency,
+  queue, ClickHouse, and runtime-root budgets. Validate the profile against the
+  host and preserve the configured budgets and paths. Measure before setting
+  production numeric values.
 - Secrets are external references only. Do not store credentials, login
   artifacts, or runtime-generated state in this directory.

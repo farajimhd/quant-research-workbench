@@ -2,9 +2,9 @@
 
 ## Hardware profiles
 
-The run entry point selects a named `laptop` or `workstation` profile.
-Profiles provide fixed approved budgets. Device inspection validates the profile;
-it does not silently rewrite the requested values.
+The run entry point selects the `laptop` profile with fixed approved budgets.
+Device inspection validates the host against those budgets and preserves the
+requested values.
 
 Required settings include live cores, ticker shards, execution reserve, memory budget,
 queue capacities, maintenance workers/RAM, backtest CPU/RAM, ClickHouse query limits,

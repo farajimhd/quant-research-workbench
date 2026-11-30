@@ -2,9 +2,9 @@
 
 Read `../doc/10-deployment.md` and `../doc/08-performance-operations.md`.
 
-- Maintain one deploy entry point and one run entry point. Select an explicit
-  laptop or workstation profile; inspect the host to validate, not silently
-  rewrite, its approved CPU, RAM, queue, storage, or concurrency budgets.
+- Maintain one deploy entry point and one run entry point. Select the approved
+  laptop profile and validate the host against its CPU, RAM, queue, storage,
+  and concurrency budgets. Preserve the approved budgets during validation.
 - Package only ARTE-owned source/build output and pinned external dependencies.
   Record source-copy provenance and component hashes. Never package secrets,
   parent paths, parent launchers, caches, or generated logs in a release.

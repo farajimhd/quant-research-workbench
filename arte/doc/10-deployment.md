@@ -63,7 +63,7 @@ Do not kill and relaunch the process without this handover.
 
 ## Device profiles
 
-Provide separate laptop and workstation profiles with explicit CPU, memory, ports,
+Provide a laptop profile with explicit CPU, memory, ports,
 concurrency, retention and runtime-root settings. Secrets are external references.
 Validate the host against the selected profile; do not silently resize or redirect it.
 Only the designated host/account profile may arm Live.

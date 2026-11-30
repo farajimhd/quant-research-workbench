@@ -10,10 +10,9 @@
 
 - Laptop source of truth: `D:\TradingCodes\quant-research-workbench`.
 - Laptop operational root: `D:\TradingML`; generated artifacts belong under `D:\TradingML\runtimes`.
-- Workstation code copies: `\\DESKTOP-SAAI85T\Workstation-D\TradingML\codes`.
-- Workstation generated artifacts: `\\DESKTOP-SAAI85T\Workstation-D\TradingML\runtimes`.
-- Workstation secrets: `\\DESKTOP-SAAI85T\Workstation-D\TradingML\secrets`; never copy secrets into code, artifacts, logs, manifests, or prompts.
-- Make and validate code changes in the laptop repository first. Synchronize workstation code only after commit and push.
+- Make and validate code changes in the laptop repository.
+- Store secrets outside the repository. Never copy secrets into code, artifacts, logs, manifests, or prompts.
+- Laptop ClickHouse setup and validation are pending in `TASK-0227`. Verify local data access and storage policies before resuming dependent workloads.
 - Never store logs, screenshots, plots, caches, checkpoints, metrics, manifests, prepared data, downloaded dependencies, or other generated output in the repository.
 - Set `PYTHONDONTWRITEBYTECODE=1` for every repository Python invocation; Python launchers must set it themselves so `__pycache__` never appears in source.
 - If the required runtime root is unavailable, stop and request access; do not write to an alternate location.
