@@ -244,7 +244,9 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
             title={`${p} · ${m} bps · ${integer(n)} pairs${score===undefined?"":` · ${number(score,1)}% skill`}`}>{number(shown,metric==="count"?0:metric==="close_mae"?4:1)}</button>
         </td>;
       })}</tr>)}</tbody></table></div>}
-    <p className="review-muted">{v2 ? "Exact flat is separate from nonzero moves inside 1 bp." : "Legacy buckets are displayed in bps. The center includes moves within ±1 bp."}
+    <p className="review-muted">{visibleView==="diagnostics"
+      ? "Recall is the share of each actual move class that the forecast correctly identifies."
+      : v2 ? "Exact flat is separate from nonzero moves inside 1 bp." : "Legacy buckets are displayed in bps. The center includes moves within ±1 bp."}
       {bucket && ` Selected · ${prices[bucket.price] ?? "—"} · ${moves[bucket.move] ?? "—"} bps.`}</p>
   </>;
 }
