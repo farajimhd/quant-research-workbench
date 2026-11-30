@@ -119,7 +119,7 @@ type Bar = { time: number; ohlc: OHLC; volume: number | null };
 const candleSides = ["trade", "bid", "ask"] as const;
 type Side = typeof candleSides[number];
 type ForecastBlock = Record<Side, Bar[]> & { timeframe: string; origin_count: number };
-type ForecastPath = { origin: number; input_end: number;
+type ForecastPath = { origin: number; input_end: number; prediction_saved: boolean;
   outcomes: { horizon: number; actual: Bar | null; predicted: OHLC; close_error: number | null }[] };
 const clock = new Intl.DateTimeFormat("en-US",{ timeZone:"America/New_York", dateStyle:"medium",timeStyle:"medium" });
 function candle(time: number, prices?: OHLC) {
@@ -190,6 +190,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const blockArgs = new URLSearchParams(pathArgs);
   blockArgs.set("id",String(origins[0]?.path_id ?? ""));
   pathArgs.set("context","0");
+  pathArgs.set("side",side);
   const block = useRead<ForecastBlock>(origins.length ? base+"/forecast-block?"+blockArgs : null, 0, blockKey);
   const response = useRead<ForecastPath>(example ? base+"/forecast-path?"+pathArgs : null);
   const path = response.data;
@@ -205,6 +206,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
     };
   }, [observedBars,side,theme]);
   const visiblePath = chartTimeframe===timeframe ? path : undefined;
+  const predictionSaved = visiblePath?.prediction_saved ?? true;
   const inputEnd = visiblePath?.input_end;
   const firstTarget = visiblePath?.outcomes.find(row=>row.actual)?.actual?.time;
   const reference = useMemo(()=>inputEnd==null ? undefined :
@@ -212,7 +214,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const payload = useMemo<ChartPayload|null>(() => {
     if (!observed) return null;
     const color = getComputedStyle(document.documentElement).getPropertyValue("--metric-accent-4").trim();
-    const outcomes = side==="trade" ? visiblePath?.outcomes ?? [] : [];
+    const outcomes = visiblePath?.outcomes ?? [];
     const forecast = outcomes.flatMap(row=>row.actual ? candle(row.actual.time,row.predicted) : []);
     const close = outcomes.flatMap(row=>row.actual && row.predicted[3]!=null ?
       [{time:row.actual.time,value:row.predicted[3]}] : []);
@@ -221,12 +223,12 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
     return {
       timeframe:chartTimeframe, ...observed, regions:[], markers:[],
       forecast_candles:series.forecast ? forecast.map(bar=>({...bar,color:"transparent",borderColor:color,wickColor:color})) : [],
-      overlay_series:side==="trade" && series.forecast ? [{column:"forecast",label:"Forecast close",style:"line",color,lineStyle:"dashed",
+      overlay_series:predictionSaved && series.forecast ? [{column:"forecast",label:"Forecast close",style:"line",color,lineStyle:"dashed",
         lineWidth:2,affectsPriceScale:true,data:close}] : [],
-      oscillator_series:side==="trade" && series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",
+      oscillator_series:predictionSaved && series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",
         color:"var(--canvas-link-orange)",opacity:0.52,lineWidth:1,data:errors}] : [],
     };
-  },[observed,visiblePath,chartTimeframe,side,series,theme]);
+  },[observed,visiblePath,chartTimeframe,predictionSaved,series,theme]);
   return <div className="review-origin">
     <div className="review-ticker-toolbar">
       <label>Evaluation <select aria-label="Evaluation" value={scope}
@@ -255,10 +257,10 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         {path && <span className="review-muted">Origin {clock.format(path.origin*1000)} ET</span>}
         {!origins.length && <span role="status">No saved forecast origins for this block at this step.</span>}
         {origins.length>0 && chartTimeframe!==timeframe && !block.error && <span role="status">Loading {timeframe} candles…</span>}
-        {side==="trade" ? <>
+        {predictionSaved ? <>
           <label><input type="checkbox" checked={series.forecast} onChange={e=>setSeries({...series,forecast:e.target.checked})}/> Forecast candles and close</label>
           <label><input type="checkbox" checked={series.errors} onChange={e=>setSeries({...series,errors:e.target.checked})}/> Close errors</label>
-        </> : <span className="review-muted">Observed quotes · saved forecasts cover trade candles</span>}
+        </> : <span className="review-muted">This evaluation saved trade forecasts only.</span>}
       </div>
       <Suspense fallback={<p className="review-empty">Loading chart tools…</p>}>
       <ChartPanel key={`${blockKey}:${chartTimeframe}`}
@@ -301,9 +303,9 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         errorMessage={block.error} baseHeight={350} initialFitMode="all_loaded" />
       </Suspense>
       {response.error && <p className="review-empty" role="status">{response.error}</p>}
-      {path && side==="trade" && <div className="review-table-scroll"><table className="review-table"><thead><tr>
+      {visiblePath?.prediction_saved && <div className="review-table-scroll"><table className="review-table"><thead><tr>
         {["Horizon","Target close (ET)","Actual close $","Forecast close $","Signed close error $"].map(label=><th key={label}>{label}</th>)}
-      </tr></thead><tbody>{path.outcomes.map(row=><tr key={row.horizon}><th>{timeframe} · {row.horizon}</th>
+      </tr></thead><tbody>{visiblePath.outcomes.map(row=><tr key={row.horizon}><th>{timeframe} · {row.horizon}</th>
         <td>{row.actual ? clock.format(row.actual.time*1000) : "Unavailable"}</td>
         <td>{number(row.actual?.ohlc[3],4)}</td><td>{number(row.predicted[3],4)}</td><td>{number(row.close_error,4)}</td>
       </tr>)}</tbody></table></div>}

@@ -9,7 +9,7 @@ from store import Store
 def test_forecast_block_contains_all_sides_and_keeps_origin_targets(tmp_path):
     import numpy as np
 
-    from candles import FRAMES, chart
+    from candles import FRAMES, chart, load_forecast_paths
 
     session = "sessions/01/" + "01" * 12 + "/2026-07-28.npz"
     file = tmp_path / session
@@ -39,6 +39,28 @@ def test_forecast_block_contains_all_sides_and_keeps_origin_targets(tmp_path):
         assert "context" not in path
         assert path["input_end"] == origin
         assert path["outcomes"][0]["actual"] == block["trade"][origin+1]
+
+    saved["origin_us"] = 65_000_000
+    legacy_bid = chart(tmp_path, saved, "1s", side="bid")
+    assert not legacy_bid["prediction_saved"]
+    assert legacy_bid["outcomes"][1]["predicted"] == [None] * 4
+
+    archive = tmp_path / "forecast-paths-development.npz"
+    predictions = np.broadcast_to([[100] * 4, [98] * 4, [102] * 4],
+                                  (1, len(saved["ohlc"]), 3, 4)).astype(np.float64)
+    predictions[0, 1, 2, 0] = np.nan
+    np.savez_compressed(archive, step=np.int64(17), ids=["origin"], sessions=[session],
+                        sha=[saved["sha"]], origins=[65_000_000], ohlc=predictions)
+    stat = archive.stat()
+    step, paths = load_forecast_paths(archive, stat.st_mtime_ns, stat.st_size)
+    assert step == 17
+    bid = chart(tmp_path, paths["origin"], "1s", side="bid")
+    ask = chart(tmp_path, paths["origin"], "1s", side="ask")
+    assert bid["prediction_saved"] and ask["prediction_saved"]
+    assert bid["outcomes"][0]["close_error"] is None  # Source bid close is masked.
+    assert bid["outcomes"][1]["close_error"] == -1
+    assert ask["outcomes"][1]["predicted"] == [None, 102., 102., 102.]
+    assert ask["outcomes"][1]["close_error"] == 1
 
 
 def test_incremental_journal_keeps_partial_record_and_replaces_step(tmp_path):

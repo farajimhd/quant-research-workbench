@@ -8,7 +8,7 @@ import torch
 
 from .model import HORIZONS
 from .move_diagnostics import MOVE_LABELS_V2, PRICE_EDGES_V2, SLOT_NAMES
-from ..v5.shards.contract import digest, write_json
+from ..v5.shards.contract import digest, publish_file, write_json
 
 CELLS = (len(PRICE_EDGES_V2)+1) * len(MOVE_LABELS_V2)
 NY = ZoneInfo("America/New_York")
@@ -63,8 +63,6 @@ class Evidence:
         totals = torch.stack([bundle[-3] for bundle in self.bundles]).cpu().numpy()
         sample_tensor = torch.cat([s for bundle in self.bundles for s in bundle[-2]],dim=1).cpu().numpy()
         paths_tensor = torch.cat([s for bundle in self.bundles for s in bundle[-1]],dim=0).cpu().numpy()
-        if not np.isfinite(paths_tensor).all():
-            paths_tensor = np.where(np.isfinite(paths_tensor), paths_tensor, None)
         grouped = {}
         forecasts = []
         paths = {}
@@ -89,7 +87,7 @@ class Evidence:
                     identity = f"{key}-{origin}"
                     if identity not in paths:
                         paths[identity] = dict(session=self.paths[index], sha=self.hashes[index], origin_us=origin,
-                                               ohlc=paths_tensor[take, slot].tolist())
+                                               ohlc=paths_tensor[take, slot])
                     target = int(clocks[frame][targets[frame][row,subslot]])
                     band, move = divmod(int(cell), len(MOVE_LABELS_V2))
                     forecasts.append(dict(ticker=ticker, instrument_key=key, horizon=horizon, price_band=band,
@@ -108,10 +106,25 @@ class Evidence:
                 for cell in np.flatnonzero(values[0]):
                     band, move = divmod(int(cell),len(MOVE_LABELS_V2))
                     tickers.append(dict(ticker_row(ticker,key,horizon,values[:,cell]),price_band=band,move_bin=move))
-        write_json(root/f"forecast-paths-{scope}.json", dict(step=step, paths=paths), compact=True)
+        write_paths(root/f"forecast-paths-{scope}.npz", step, paths)
         for stem,rows in (("ticker-metrics",tickers),("forecast-examples",forecasts)):
             write_json(root/f"{stem}-{scope}.json",
                        dict(schema="bargpt-forecast-evidence-v1", step=step, scope=scope, rows=rows), compact=True)
+
+
+def write_paths(path, step, paths):
+    """Save one exact [horizon, trade/bid/ask, OHLC] array per sampled origin."""
+    temporary = path.with_suffix(".npz.tmp")
+    with temporary.open("wb") as stream:
+        np.savez_compressed(
+            stream, step=np.int64(step), ids=np.asarray(list(paths), dtype=np.str_),
+            sessions=np.asarray([value["session"] for value in paths.values()], dtype=np.str_),
+            sha=np.asarray([value["sha"] for value in paths.values()], dtype=np.str_),
+            origins=np.asarray([value["origin_us"] for value in paths.values()], dtype=np.int64),
+            ohlc=np.stack([value["ohlc"] for value in paths.values()]) if paths else
+            np.empty((0, len(SLOT_NAMES), 3, 4), dtype=np.float64),
+        )
+    publish_file(temporary, path)
 
 
 def read_symbols(path):

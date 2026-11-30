@@ -63,13 +63,14 @@ for counts or a substring for symbol and horizon. Training refers to the
 trainer's fixed training sample. Development and full validation reflect their
 respective saved evaluations.
 
-Phase 2 V6 also writes `forecast-paths-<scope>.json` with one forecast OHLC
-path per sampled origin. The chart reads that origin's certified session
-from the configured local release and verifies the payload hash. It renders
-the 64 input candles and every known target at each of the five timeframes.
-The existing workbench chart supplies zoom, pan, crosshair, and display
-settings. Historical examples that saved close prices alone remain available
-in Forecast Inspector.
+Phase 2 V6 writes `forecast-paths-<scope>.npz` with one compressed trade,
+bid, and ask OHLC path per sampled origin. The binary array preserves the
+model's numeric precision. Legacy JSON paths contain trade forecasts and can
+still be opened. The chart loads observed session candles from the certified
+local release and checks its payload hash. Block and origin controls choose
+the candles and forecast overlay, and the view controls adjust the viewport.
+Historical examples that saved close prices alone remain available in
+Forecast Inspector.
 
 Choose a run, select a metric, then click near a curve point or pick a saved
 evaluation to open its report. The BarGPT breakdown supports the legacy and V2

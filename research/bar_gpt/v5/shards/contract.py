@@ -95,6 +95,11 @@ def write_json(path, value, *, compact=False):
     temporary = path.with_suffix(path.suffix + ".tmp")
     formatting = dict(separators=(",", ":"), allow_nan=False) if compact else dict(sort_keys=True, indent=2)
     temporary.write_text(json.dumps(value, **formatting), encoding="utf-8")
+    publish_file(temporary, path)
+
+
+def publish_file(temporary, path):
+    """Replace a completed artifact while tolerating brief Windows reader locks."""
     deadline = time.monotonic() + 10
     while True:
         try:

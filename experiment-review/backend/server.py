@@ -83,7 +83,8 @@ class Handler(SimpleHTTPRequestHandler):
                     data = self.store.forecast_path(run, args["scope"][0], int(args["step"][0]),
                                                     args["id"][0], args["timeframe"][0],
                                                     block=route == "forecast-block",
-                                                    include_context=args.get("context", ["1"])[0] != "0")
+                                                    include_context=args.get("context", ["1"])[0] != "0",
+                                                    side=args.get("side", ["trade"])[0])
                 else:
                     raise KeyError(route)
             else:
