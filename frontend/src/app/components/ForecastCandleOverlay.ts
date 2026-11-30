@@ -38,29 +38,15 @@ export class ForecastCandleOverlay implements ISeriesPrimitive<Time> {
           const x = scale.timeToCoordinate(candle.time as Time);
           if (x===null || x < -width || x > mediaSize.width+width) continue;
           const open = y(candle.open), high = y(candle.high), low = y(candle.low), close = y(candle.close);
-          const inconsistent = hasInconsistentRange(candle);
           const direction = candle.open===null || candle.close===null || candle.open===candle.close
             ? "neutral" : candle.close>candle.open ? "up" : "down";
           const color = colors[direction];
-          if (high!==null || low!==null) {
+          if (high!==null && low!==null) {
             ctx.strokeStyle = color.wick;
-            ctx.setLineDash(inconsistent ? [2,2] : []);
             ctx.beginPath();
-            if (high!==null && low!==null) {
-              ctx.moveTo(x,high);
-              ctx.lineTo(x,low);
-            }
-            // Mark the exact extrema when the range cannot be drawn as an ordinary wick.
-            if (high!==null && (inconsistent || low===null)) {
-              ctx.moveTo(x,high);
-              ctx.lineTo(x+width/2,high);
-            }
-            if (low!==null && (inconsistent || high===null)) {
-              ctx.moveTo(x-width/2,low);
-              ctx.lineTo(x,low);
-            }
+            ctx.moveTo(x,high);
+            ctx.lineTo(x,low);
             ctx.stroke();
-            ctx.setLineDash([]);
           }
           if (open!==null && close!==null) {
             const top = Math.min(open,close);

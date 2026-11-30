@@ -315,7 +315,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         {predictionSaved ? <>
           <label><input type="checkbox" checked={series.forecast} onChange={e=>setSeries({...series,forecast:e.target.checked})}/>
             <span className="review-forecast-candle-key" aria-hidden="true"/> Forecast OHLC</label>
-          {series.forecast && inconsistent>0 && <span>Dashed wick · {integer(inconsistent)} inconsistent OHLC ranges</span>}
+          {series.forecast && inconsistent>0 && <span>{integer(inconsistent)} inconsistent forecast OHLC ranges</span>}
           <label><input type="checkbox" checked={series.errors} onChange={e=>setSeries({...series,errors:e.target.checked})}/> Close errors</label>
         </> : <span className="review-muted">This evaluation saved trade forecasts only.</span>}
       </div>
