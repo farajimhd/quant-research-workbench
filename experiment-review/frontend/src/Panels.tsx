@@ -15,14 +15,14 @@ function scoreColor(score: number | undefined, reference: number) {
   return score > reference ? "review-score-positive" : "review-score-negative";
 }
 
-type ErrorRange = { min: number; max: number };
+type ValueRange = { min: number; max: number };
 
-function errorRange(values: (number | undefined)[]): ErrorRange | undefined {
+function valueRange(values: (number | undefined)[]): ValueRange | undefined {
   const measured = values.filter((value): value is number => value !== undefined && Number.isFinite(value));
   if (measured.length) return { min:Math.min(...measured), max:Math.max(...measured) };
 }
 
-function errorColor(error: number | undefined, baseline: number | undefined, range?: ErrorRange) {
+function errorColor(error: number | undefined, baseline: number | undefined, range?: ValueRange) {
   if (error === undefined) return {};
   if (baseline !== undefined) return { className:scoreColor(baseline-error,0) };
   if (!range || range.min===range.max) return {};
@@ -32,12 +32,24 @@ function errorColor(error: number | undefined, baseline: number | undefined, ran
   };
 }
 
-function ErrorLegend({ range, unit }: { range?: ErrorRange; unit: "$" | "bps" }) {
+function ErrorLegend({ range, unit }: { range?: ValueRange; unit: "$" | "bps" }) {
   if (!range || range.min===range.max) return null;
   const format = (error: number) => unit==="$" ? `$${number(error,4)}` : `${number(error,4)} bps`;
   return <span className="review-spectrum-legend" aria-label="MAE scale for cells without a baseline">
     <span>{format(range.min)}</span><i aria-hidden="true"/><span>{format(range.max)}</span>
   </span>;
+}
+
+function pairColor(count: number | undefined, range: ValueRange | undefined) {
+  if (!range || count === undefined || count <= 0) return {};
+  // A single price/move bucket can hold most observations. Log spacing keeps
+  // smaller nonempty buckets distinguishable while displaying the raw counts.
+  const position = range.min === range.max ? 50
+    : 100 * Math.log(count / range.min) / Math.log(range.max / range.min);
+  return {
+    className:"review-pair-spectrum",
+    style:{ "--review-pair-position":`${position}%` } as CSSProperties,
+  };
 }
 
 export function Curves({ base, theme, select }: { base: string; theme: string; select?: (step: number) => void }) {
@@ -88,8 +100,11 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
   const cellPrefixes = visibleView==="dollars" ? DOLLAR_BANDS.map((_,i)=>base+`dollar_move/${i}/`)
     : visibleView==="prices" ? prices.map((_,i)=>base+`price_summary/${i}/`)
     : moves.flatMap((_,move)=>prices.map((_,price)=>base+`${stem}/${price}/${move}/`));
-  const range = errorRange(cellPrefixes.map(prefix=>value(report,prefix+"close_mae")));
-  const bpsRange = visibleView==="prices" ? errorRange(cellPrefixes.map(prefix=>value(report,prefix+"mae_bps"))) : undefined;
+  const range = valueRange(cellPrefixes.map(prefix=>value(report,prefix+"close_mae")));
+  const bpsRange = visibleView==="prices" ? valueRange(cellPrefixes.map(prefix=>value(report,prefix+"mae_bps"))) : undefined;
+  const pairRange = visibleView==="heatmap" && metric==="count"
+    ? valueRange(cellPrefixes.map(prefix=>value(report,prefix+"count")).filter(count=>count!==undefined && count>0))
+    : undefined;
   const lacksBaseline = (field: string, reference: string) => cellPrefixes.some(prefix=>
     value(report,prefix+field)!==undefined && value(report,prefix+reference)===undefined);
   const directionThreshold = 100/DIRECTION_CLASSES;
@@ -97,7 +112,7 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
   const showError = visibleView!=="heatmap" || metric==="close_mae";
   const scalarRows = horizons.length ? [] : Object.entries(report ?? {})
     .filter((entry): entry is [string,number]=>typeof entry[1]==="number" && entry[0]!=="step").slice(0,100);
-  const rawPriceRange = errorRange(scalarRows.filter(([key])=>RAW_PRICE_MAE.test(key)).map(([,error])=>error));
+  const rawPriceRange = valueRange(scalarRows.filter(([key])=>RAW_PRICE_MAE.test(key)).map(([,error])=>error));
   return <>
     <div className="review-panel-controls">
       <label>Evaluation <select aria-label="Evaluation" value={reportId} onChange={e => onSelect(e.target.value)}>
@@ -118,6 +133,13 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
       <span>Model MAE <b {...errorColor(mae,baseline)}>{mae===undefined ? "—" : `$${number(mae,4)}`}</b></span>
       <span>Last-close MAE <b>{baseline===undefined ? "—" : `$${number(baseline,4)}`}</b></span>
     </div>
+    {pairRange && <div className="review-breakdown-key">
+      {pairRange.min===pairRange.max ? <span>Nonempty buckets · {integer(pairRange.min)} pairs each</span>
+        : <span className="review-spectrum-legend review-pair-legend">
+          <span>Pairs · logarithmic scale</span><span>{integer(pairRange.min)}</span>
+          <i aria-hidden="true"/><span>{integer(pairRange.max)}</span>
+        </span>}
+    </div>}
     {horizons.length>0 && (showDirection || showError || metric==="skill" && visibleView==="heatmap") &&
       <div className="review-breakdown-key">
         {showDirection && <span>Direction · down, flat, up · green above <strong>33⅓%</strong>, red below</span>}
@@ -177,7 +199,8 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
         const score = ref && err !== undefined ? 100*(1-err/ref) : undefined;
         const shown = metric === "skill" ? score : value(report,prefix+metric);
         const picked = bucket?.move === move && bucket.price === price;
-        const color = metric==="close_mae" ? errorColor(shown,ref,range)
+        const color = metric==="count" ? pairColor(n,pairRange)
+          : metric==="close_mae" ? errorColor(shown,ref,range)
           : { className:metric==="skill" ? scoreColor(shown,0)
             : metric==="direction_accuracy_pct" ? scoreColor(shown,directionThreshold) : undefined };
         return <td key={p} {...color}>
