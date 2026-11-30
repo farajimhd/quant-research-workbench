@@ -52,6 +52,13 @@
 .review-pager { justify-content:space-between; color:var(--muted-foreground); padding:5px 0; }
 .review-origin { display:grid; gap:10px; min-width:0; }
 .review-origin select { max-width:min(100%, 30rem); }
+.review-chart-nav, .review-chart-step, .review-chart-step label {
+  display:flex; align-items:center; gap:0.35rem;
+}
+.review-origin .chart-component-toolbar { flex-wrap:wrap; }
+.review-chart-nav { order:1; flex:1 0 100%; flex-wrap:wrap; gap:0.4rem 0.75rem; }
+.review-chart-step { white-space:nowrap; }
+.review-chart-step button:disabled { opacity:0.35; cursor:default; }
 .review-origin > .review-ticker-toolbar strong { color:var(--foreground); font-size:1.1rem; }
 .review-origin .chart-reference-line { border-left-color:var(--muted-foreground); }
 .review-origin .chart-reference-line span { color:var(--foreground); background:var(--card); }

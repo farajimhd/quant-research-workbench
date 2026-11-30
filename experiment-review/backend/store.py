@@ -378,7 +378,7 @@ class Store:
         start = (page-1)*size
         return dict(document, total=len(rows), rows=(present+missing)[start:start+size])
 
-    def forecast_path(self, run, scope, step, identity, timeframe):
+    def forecast_path(self, run, scope, step, identity, timeframe, *, block=False, include_context=True):
         from candles import chart
 
         if scope not in DETAIL_SCOPES:
@@ -401,7 +401,7 @@ class Store:
         model_data = manifest.get("execution_model", {}).get("data", {})
         if not release or release.get("hash") != model_data.get("parent_hash", model_data.get("hash")):
             raise ValueError("Certified release identity differs")
-        return chart(certificate.parent, saved, timeframe)
+        return chart(certificate.parent, saved, timeframe, block=block, include_context=include_context)
 
     def keys(self, run):
         self.folder(run)

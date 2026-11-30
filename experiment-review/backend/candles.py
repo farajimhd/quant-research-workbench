@@ -22,7 +22,7 @@ def load_session(path, sha, stamp):
             f"{prefix}{frame}" for frame in range(len(FRAMES)) for prefix in ("pool", "target")))}
 
 
-def chart(release, saved, timeframe):
+def chart(release, saved, timeframe, *, block=False, include_context=True):
     import numpy as np
 
     session_path = saved["session"]
@@ -44,12 +44,17 @@ def chart(release, saved, timeframe):
     if end < 63 or int(pool[end]["end_us"]) > origin:
         raise ValueError("Forecast context is not causal")
 
-    def bar(record):
-        prices = record["values"][:4]
-        valid = record["valid"][:4] & np.isfinite(prices)
+    def bar(record, offset=0):
+        prices = record["values"][offset:offset+4]
+        valid = record["valid"][offset:offset+4] & np.isfinite(prices)
         values = [float(price) if ok else None for price, ok in zip(prices, valid)]
-        volume = float(record["values"][4]) if record["valid"][4] else None
+        quantity = record["values"][offset+4]
+        volume = float(quantity) if record["valid"][offset+4] and np.isfinite(quantity) else None
         return dict(time=int(record["end_us"])/1e6, ohlc=values, volume=volume)
+
+    if block:
+        return {side: [bar(record, offset) for record in pool]
+                for side, offset in (("trade", 0), ("bid", 6), ("ask", 12))}
 
     offset = sum(width for _, width in FRAMES[:frame])
     outcome = []
@@ -61,4 +66,7 @@ def chart(release, saved, timeframe):
         error = (predicted[3] - actual["ohlc"][3] if actual and predicted[3] is not None
                  and actual["ohlc"][3] is not None else None)
         outcome.append(dict(horizon=horizon, actual=actual, predicted=predicted, close_error=error))
-    return dict(origin=origin/1e6, context=[bar(record) for record in pool[end-63:end+1]], outcomes=outcome)
+    result = dict(origin=origin/1e6, input_end=int(pool[end]["end_us"])/1e6, outcomes=outcome)
+    if include_context:
+        result["context"] = [bar(record) for record in pool[end-63:end+1]]
+    return result

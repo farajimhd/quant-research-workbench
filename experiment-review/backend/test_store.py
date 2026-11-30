@@ -1,8 +1,42 @@
 import json
+from hashlib import sha256
 
 import pytest
 
 from store import Store
+
+
+def test_forecast_block_contains_all_sides_and_keeps_origin_targets(tmp_path):
+    import numpy as np
+
+    from candles import FRAMES, chart
+
+    session = "sessions/01/" + "01" * 12 + "/2026-07-28.npz"
+    file = tmp_path / session
+    file.parent.mkdir(parents=True)
+    pool = np.zeros(80, dtype=[("end_us", "<i8"), ("values", "<f4", 18), ("valid", "u1", 18)])
+    pool["end_us"] = np.arange(80) * 1_000_000
+    pool["values"][:] = np.repeat([100, 99, 101], 6)
+    pool["valid"][:] = 1
+    pool["valid"][66, 9] = 0  # A missing bid close must stay missing.
+    np.savez(file, clocks=pool["end_us"][64:66], endpoints=np.repeat([[64], [65]], len(FRAMES), axis=1),
+             **{f"pool{frame}": pool for frame in range(len(FRAMES))},
+             **{f"target{frame}": np.arange(1, width+1) + np.array([[64], [65]])
+                for frame, (_, width) in enumerate(FRAMES)})
+    saved = dict(session=session, sha=sha256(file.read_bytes()).hexdigest(),
+                 origin_us=64_000_000, ohlc=[[100] * 4] * sum(width for _, width in FRAMES))
+
+    block = chart(tmp_path, saved, "1s", block=True)
+    assert all(len(bars) == 80 for bars in block.values())
+    assert block["bid"][66]["ohlc"] == [99., 99., 99., None]
+    assert block["ask"][66]["ohlc"] == [101.] * 4
+    for offset in (0, 1):
+        origin = 64 + offset
+        saved["origin_us"] = origin * 1_000_000
+        path = chart(tmp_path, saved, "1s", include_context=False)
+        assert "context" not in path
+        assert path["input_end"] == origin
+        assert path["outcomes"][0]["actual"] == block["trade"][origin+1]
 
 
 def test_incremental_journal_keeps_partial_record_and_replaces_step(tmp_path):

@@ -762,6 +762,7 @@ type ChartPanelProps = {
   periodMin?: string;
   periodStart?: string;
   reference?: ChartReference | null;
+  fitOnReferenceChange?: boolean;
   liveEntryLine?: LiveEntryLine | null;
   daySeparatorsVisible?: boolean;
   enableFullscreen?: boolean;
@@ -967,6 +968,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   tickerInputWidth,
   tickerMaxLength = 10,
   toolbarActions,
+  fitOnReferenceChange = true,
   toolbarVariant = "full",
   timeframe,
   timeframes,
@@ -1178,6 +1180,10 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   ]).size;
   const hasChartData = Boolean(payload?.candles.length);
   const referenceKey = reference ? `${reference.time ?? ""}:${reference.startTime ?? ""}:${reference.endTime ?? ""}:${reference.sessionDate ?? ""}:${reference.minuteOfDay ?? ""}:${reference.label ?? ""}:${reference.highlightRange ?? false}` : "";
+  const viewportReferenceKey = fitOnReferenceChange ? referenceKey : "";
+  const centerLabel = reference ? (fitOnReferenceChange ? "Center trade" : "Center origin") : "Center latest";
+  const fullBlockView = !fitOnReferenceChange && initialFitMode === "all_loaded";
+  const resetViewLabel = fullBlockView ? "Fit full block" : "Reset view";
   const liveEntryLineKey = liveEntryLine ? `${liveEntryLine.price}:${liveEntryLine.quantity}:${liveEntryLine.pnl}:${liveEntryLine.color}:${liveEntryLine.stopPrice}:${JSON.stringify(liveEntryLine.targetPrices ?? [])}:${JSON.stringify(liveEntryLine.labelParts ?? [])}` : "";
   const liveEntryLineForDraw = liveEntryLine ? { ...liveEntryLine, onClose: onLiveEntryClose } : null;
   liveEntryLineRef.current = liveEntryLineForDraw;
@@ -1551,7 +1557,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       );
     }
     const palette = readChartPalette();
-    const priceChart = createChart(priceRef.current, chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale));
+    const priceChart = createChart(priceRef.current, chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale, fullBlockView ? 0.001 : undefined));
     // Saved/certified pages never seize a viewport when more bars arrive.
     priceChart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !persistedOnly });
     priceChartRef.current = priceChart;
@@ -1648,9 +1654,16 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     // Canvas retains the prior page while a new timeframe loads. Do not fit
     // that page under the new identity and then freeze its stale price range.
     if (payload?.timeframe && payload.timeframe !== timeframe) return;
+    const previousPayload = payloadRef.current;
     payloadRef.current = payload;
     if (!payload || !priceChartRef.current || !candleRef.current || !volumeRef.current) return;
-    const viewportIdentity = `${ticker}:${timeframe}:${referenceKey || "no-reference"}`;
+    const viewportIdentity = `${ticker}:${timeframe}:${viewportReferenceKey || "no-reference"}`;
+    if (!fitOnReferenceChange && previousPayload !== payload && previousPayload?.candles === payload.candles
+        && previousPayload.volume === payload.volume && viewportIdentityRef.current === viewportIdentity) {
+      drawReferenceLine(priceChartRef.current, referenceLayerRef.current, payload.candles,
+        showReferenceLineRef.current ? referenceRef.current : null);
+      return;
+    }
     if (viewportIdentityRef.current !== viewportIdentity) {
       cancelPendingInitialFit();
       viewportIdentityRef.current = viewportIdentity;
@@ -1658,7 +1671,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       fittedChartKeyRef.current = "";
       candleWindowRef.current = null;
     }
-    const fitKey = buildChartFitKey(ticker, timeframe, referenceKey, payload.candles);
+    const fitKey = buildChartFitKey(ticker, timeframe, viewportReferenceKey, payload.candles);
     const nextCandleWindow = candleWindow(payload.candles);
     const earlierBarsPrepended = Boolean(
       candleWindowRef.current
@@ -1688,13 +1701,6 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     // included in the first visible price range rather than attached after it.
     syncTradeAnnotationPrimitive(payload, timeline);
     syncRendererData(candleRef.current, timeline as unknown as RendererDatum[], `candles:${timeframe}`);
-    if (forecastCandleRef.current) {
-      syncRendererData(
-        forecastCandleRef.current,
-        [...(payload.forecast_candles ?? [])].sort((left, right) => left.time - right.time) as unknown as RendererDatum[],
-        `forecast-candles:${timeframe}`,
-      );
-    }
     syncRendererData(volumeRef.current, volumeDataForSettings(payload, chartSettingsRef.current) as unknown as RendererDatum[], volumeStyleKey(chartSettingsRef.current));
     candleWindowRef.current = nextCandleWindow;
     updateCandleMarkers();
@@ -1736,15 +1742,23 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       if (currentPriceRange && !labeling) candleRef.current.priceScale().setVisibleRange(currentPriceRange);
       scheduleOverlayRedrawBurst();
     }
-  }, [deferInitialFitUntilLoaded, effectiveChartSettings.hideEmptyIntervals, initialFitMode, loading, payload, reference, referenceKey, ticker, timeframe]);
+  }, [deferInitialFitUntilLoaded, effectiveChartSettings.hideEmptyIntervals, fitOnReferenceChange, initialFitMode,
+    loading, payload, reference, ticker, timeframe, viewportReferenceKey]);
 
   useEffect(() => {
-    if (!priceChartRef.current || !payload?.candles.length || !reference || userViewportClaimedRef.current) return;
+    if (!forecastCandleRef.current || !payload || (payload.timeframe && payload.timeframe !== timeframe)) return;
+    syncRendererData(forecastCandleRef.current,
+      [...(payload.forecast_candles ?? [])].sort((left, right) => left.time - right.time) as unknown as RendererDatum[],
+      `forecast-candles:${timeframe}`);
+  }, [payload, timeframe]);
+
+  useEffect(() => {
+    if (!fitOnReferenceChange || !priceChartRef.current || !payload?.candles.length || !reference || userViewportClaimedRef.current) return;
     suppressEarlierLoad();
     fitAroundReference(priceChartRef.current, payload.candles, reference, timeframe, chartSettingsRef.current.hideEmptyIntervals);
     drawCurrentRegions();
     fitTradeAnnotationPriceScale();
-  }, [referenceKey, timeframe]);
+  }, [fitOnReferenceChange, referenceKey, timeframe]);
 
   useEffect(()=>{
     if (!priceChartRef.current) return;
@@ -1780,7 +1794,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     const palette = readChartPalette();
     const priceChart = priceChartRef.current;
     if (priceChart && priceRef.current) {
-      priceChart.applyOptions(chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale));
+      priceChart.applyOptions(chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale, fullBlockView ? 0.001 : undefined));
       priceChart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !persistedOnly });
       candleRef.current?.applyOptions(candleSeriesOptions(chartSettingsRef.current));
       if (payloadRef.current && volumeRef.current) {
@@ -1872,7 +1886,9 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         };
         oscillatorPaneRuntimesRef.current.set(group.key, runtime);
       }
-      updateOscillatorPaneTimeline(runtime, chartTimelineData(payloadRef.current?.candles ?? [], timeframe, chartSettingsRef.current.hideEmptyIntervals));
+      updateOscillatorPaneTimeline(runtime, fitOnReferenceChange
+        ? chartTimelineData(payloadRef.current?.candles ?? [], timeframe, chartSettingsRef.current.hideEmptyIntervals)
+        : previousTimelineRef.current);
       updateOscillatorPaneSeries(runtime, group.series);
       // New panes inherit chart-wide price-scale options, including a locked
       // candle range. Initialize their own scale once; preserve later user zoom.
@@ -2503,8 +2519,12 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         </button>
         <span className="toolbar-divider" />
         <button aria-label={latestRangeActionLabel(timeframe)} className="toolbar-button" type="button" title={latestRangeActionLabel(timeframe)} onClick={() => executeViewportCommand(() => fitLatestSession(priceChartRef.current, fitCandles(payload), timeframe, chartSettingsRef.current.hideEmptyIntervals))}><CalendarDays size={15} /></button>
-        <button aria-label={reference ? "Center trade" : "Center latest"} className="toolbar-button" type="button" title={reference ? "Center trade" : "Center latest"} onClick={() => executeViewportCommand(() => centerReferenceOrLatest(priceChartRef.current, fitCandles(payload), reference, timeframe, undefined, chartSettingsRef.current.hideEmptyIntervals))}><AlignCenterHorizontal size={15} /></button>
-        <button aria-label="Reset view" className="toolbar-button" type="button" title="Reset view" onClick={() => executeViewportCommand(() => resetChartViewport(priceChartRef.current, fitCandles(payload), timeframe, priceRef.current?.clientWidth ?? 0, chartSettingsRef.current.candleSize, chartSettingsRef.current.hideEmptyIntervals))}><RefreshCcw size={15} /></button>
+        <button aria-label={centerLabel} className="toolbar-button" type="button" title={centerLabel} onClick={() => executeViewportCommand(() => centerReferenceOrLatest(priceChartRef.current, fitCandles(payload), reference, timeframe, undefined, chartSettingsRef.current.hideEmptyIntervals))}><AlignCenterHorizontal size={15} /></button>
+        <button aria-label={resetViewLabel} className="toolbar-button" type="button" title={resetViewLabel}
+          onClick={() => executeViewportCommand(() => {
+            if (fullBlockView) priceChartRef.current?.timeScale().fitContent();
+            else resetChartViewport(priceChartRef.current, fitCandles(payload), timeframe, priceRef.current?.clientWidth ?? 0, chartSettingsRef.current.candleSize, chartSettingsRef.current.hideEmptyIntervals);
+          })}><RefreshCcw size={15} /></button>
         <button aria-label="Box zoom" aria-pressed={boxZoomActive} className="toolbar-button" disabled={!hasChartData} type="button" title="Box zoom: drag a rectangle on the price chart. Escape cancels." onClick={() => setBoxZoomActive((active) => !active)}><ZoomIn size={15} /></button>
         {toolbarActions}
         {enableFullscreen ? (
@@ -6082,6 +6102,7 @@ function chartOptions(
   showTimeScale = true,
   showLeftPriceScale = true,
   reserveRightPriceScale = true,
+  minBarSpacing = 0.2,
 ) {
   const timeframeSeconds = chartTimeframeSeconds(timeframe);
   const showSeconds = timeframeSeconds !== null && timeframeSeconds < 60;
@@ -6130,7 +6151,7 @@ function chartOptions(
       rightOffset: compact ? 1 : 2,
       shiftVisibleRangeOnNewBar: true,
       barSpacing: compact ? Math.max(12, Math.round(settings.candleSize * 0.55)) : settings.candleSize,
-      minBarSpacing: 0.2,
+      minBarSpacing,
       visible: showTimeScale,
       timeVisible: !macroTimeframe,
       secondsVisible: showSeconds,
@@ -8788,8 +8809,10 @@ function drawReferenceLine(chart: IChartApi, layer: HTMLDivElement | null, candl
   const referenceTime = resolveReferenceTime(reference, candles);
   if (referenceTime === null) return;
   const coordinate = chart.timeScale().timeToCoordinate(referenceTime as Time);
-  if (!isVisibleCoordinate(coordinate, layer.clientWidth)) return;
-  const visibleCoordinate = Number(coordinate);
+  if (coordinate === null) return;
+  // The reference overlay spans both price axes, while this coordinate starts at the plot edge.
+  const visibleCoordinate = chart.priceScale("left").width() + coordinate - layer.offsetLeft;
+  if (!isVisibleCoordinate(visibleCoordinate, layer.clientWidth)) return;
   const node = document.createElement("div");
   node.className = "chart-reference-line";
   node.title = reference.label || "Selected row";

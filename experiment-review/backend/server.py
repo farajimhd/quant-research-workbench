@@ -79,9 +79,11 @@ class Handler(SimpleHTTPRequestHandler):
                         if "instrument" in args:
                             filters["instrument"] = args["instrument"][0]
                         data = self.store.detail(run,route,**filters)
-                elif route == "forecast-path":
+                elif route in ("forecast-path", "forecast-block"):
                     data = self.store.forecast_path(run, args["scope"][0], int(args["step"][0]),
-                                                    args["id"][0], args["timeframe"][0])
+                                                    args["id"][0], args["timeframe"][0],
+                                                    block=route == "forecast-block",
+                                                    include_context=args.get("context", ["1"])[0] != "0")
                 else:
                     raise KeyError(route)
             else:
