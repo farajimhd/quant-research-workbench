@@ -12,7 +12,7 @@ import torch
 from torch.nn import functional as F
 from ..v5.campaign_v4 import EpochCosine
 from ..v5.checkpoint_transition_v1 import state_hash
-from ..v5.shards.contract import digest, file_hash, write_json
+from ..v5.shards.contract import digest, file_hash, publish_file, write_json
 from .data import checked_unit, plan_block, unit_readers
 from .model import Forecaster, future_loss
 from .tokenizer import SessionTokens
@@ -82,7 +82,7 @@ def save_checkpoint(path, state):
     if state_hash(loaded)!=full_hash:
         raise ValueError('Checkpoint serialization readback failed')
     sha = file_hash(temporary)
-    temporary.replace(path)
+    publish_file(temporary, path)
     if file_hash(path) != sha:raise ValueError('Checkpoint target readback changed')
     write_json(path.with_suffix('.proof.json'), dict(sha256=sha, contract=digest(state['contract']),
                                                   state_sha256=full_hash,step=state['step'], cursor=state['cursor']))
