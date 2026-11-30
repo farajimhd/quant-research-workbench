@@ -10,7 +10,7 @@ import json
 import math
 from pathlib import Path
 import random
-from statistics import median
+from statistics import median, pstdev
 
 import numpy as np
 import torch
@@ -20,6 +20,7 @@ from ..v5.checkpoint_transition_v1 import state_hash
 from .eligible_data import load_eligible_release
 from .model import BarForecast, CachedEvaluation, CachedGradients
 from .data import BarSession
+from .mixed_data import MixedRelease
 from .run_train import LAPTOP_RUNTIME, read
 
 
@@ -35,7 +36,7 @@ def parent_state(root):
     checkpoint = root/"checkpoint_last.pt"
     config = read(root/"manifest.json")
     model = config["execution_model"]
-    if model["version"] != "phase2-v6-bar-cache-full20":
+    if model["version"] not in ("phase2-v6-bar-cache-full20", VERSION):
         raise ValueError("Expected the existing V6 forecast architecture and loss")
     state = v5.load_checkpoint(checkpoint, model)
     origin = dict(path=str(checkpoint), sha256=v5.file_hash(checkpoint), step=state["step"])
@@ -92,6 +93,48 @@ def benchmark(args, units, teacher, model, optimizer, saved, sample, choices):
                                                                             origins_per_second=eligible[selected])))
 
 
+def mixed_benchmark(args, units, teacher, model, optimizer, saved, sample, choices):
+    """Compare optimizers on the same source prefix, one controlled change at a time."""
+    physical_sessions = args.profile_sessions
+    args.profile_loss_samples = True
+    held_out = ("loss", "1s/h01/trade/comparable_close_mae", "1s/h10/trade/comparable_close_mae",
+                "1s/h01/trade/from_last/accuracy_pct", "1h/h01/trade/comparable_close_mae",
+                "daily/h01/trade/comparable_close_mae")
+    rows = []
+    for mix, workers, lanes in choices:
+        if physical_sessions % (mix*units.locality):
+            raise ValueError("Profile prefix must end on a complete locality block")
+        args.workers, args.session_lanes = workers, lanes
+        args.profile_sessions = physical_sessions//mix
+        population = MixedRelease(units,mix,args.batch_size) if mix>1 else units
+        active = population.order_for_pass(0)
+        torch.cuda.reset_peak_memory_stats()
+        result = v5.train_pass(args, active, teacher, model, optimizer, saved["contract"], saved=saved,
+                               session_type=BarSession, gradients_type=CachedGradients, training_sample=sample)
+        engine = CachedEvaluation(model, teacher, args)
+        report = v5.evaluate(units, model, teacher, args, args.eval_sessions,
+                             evaluation=engine, session_type=BarSession)
+        if report is None:
+            raise InterruptedError("Benchmark evaluation stopped")
+        samples = result.pop("loss_samples")
+        row = dict(mix=mix, workers=workers, lanes=lanes, batch_loss_sd=pstdev(samples),
+                   optimizer_sha256=state_hash(optimizer.state_dict()), train=result,
+                   evaluation={key:report[key] for key in held_out if key in report})
+        if rows and (result["updates"],result["interval_origins"]) != (
+                rows[0]["train"]["updates"],rows[0]["train"]["interval_origins"]):
+            raise ValueError("Mixed benchmark coverage or optimizer update count differs")
+        rows.append(row)
+        print(json.dumps(row), flush=True)
+        v5.write_json(args.output/"mixed-profile.json", dict(runs=rows))
+        del engine
+        gc.collect()
+        torch.cuda.empty_cache()
+    baseline = [row for row in rows if row["mix"]==1]
+    if len(baseline)!=2 or baseline[0]["optimizer_sha256"]!=baseline[1]["optimizer_sha256"]:
+        raise ValueError("The repeated single-session controls did not reproduce")
+    v5.write_json(args.output/"mixed-profile.json", dict(runs=rows, complete=True))
+
+
 def initial_reviews(args, units, sample, teacher, model, reporter):
     engine = CachedEvaluation(model, teacher, args)
     for scope, data, split, limit, file in (
@@ -125,10 +168,12 @@ def main():
     cli.add_argument("--profile-sessions", type=int, default=0)
     cli.add_argument("--compare-loaders", nargs="+", default=["8:2", "4:2", "12:3", "8:4", "8:2"])
     cli.add_argument("--ticker-symbols", type=Path)
+    cli.add_argument("--mixed-sessions", type=int, default=1, choices=(1,4,8))
+    cli.add_argument("--compare-mixed", nargs="+", metavar="MIX:WORKERS:LANES")
     opt = cli.parse_args()
     if (opt.resume and opt.profile_sessions or not opt.resume and not opt.eligibility
             or not 1 <= opt.workers <= 32 or not 1 <= opt.session_lanes <= 4
-            or not 0 <= opt.profile_sessions <= 8192):
+            or not 0 <= opt.profile_sessions <= 8192 or opt.compare_mixed and not opt.profile_sessions):
         cli.error("Invalid resume, eligibility or bounded loader settings")
     output = opt.output.resolve()
     if opt.resume:
@@ -150,6 +195,8 @@ def main():
     args.profile_sessions = opt.profile_sessions
     if not opt.resume:
         args.workers, args.session_lanes = opt.workers, opt.session_lanes
+        args.mixed_sessions = opt.mixed_sessions
+    mix = getattr(args,"mixed_sessions",1)
     v5.preflight(args, runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
                  desktop_names=("lockapp.exe", "nvidia overlay.exe", "rtkuwp_rs5.exe", "chrome.exe",
                                 "notepad.exe", "xboxidp.exe"),
@@ -178,6 +225,9 @@ def main():
                             candidates_per_pass=args.pass_origins_total)
             contract = dict(previous, version=VERSION, source=previous["source"] if opt.resume else opt.source_revision,
                             data=data, schedule=schedule, warm_start=origin)
+            if mix>1:
+                contract["optimizer_batches"] = dict(policy="mixed-sessions-v1", sessions=mix, locality=args.locality)
+            training = MixedRelease(units,mix,args.batch_size) if mix>1 else units
             model = BarForecast(v5.Forecast()).cuda()
             optimizer = torch.optim.AdamW(model.parameters(), lr=PEAK, fused=True)
             checkpoint = output/"checkpoint_last.pt"
@@ -185,7 +235,7 @@ def main():
                 saved = v5.load_checkpoint(checkpoint, contract)
                 if saved["pass_index"] >= PASSES:
                     raise ValueError("The run has completed all requested passes")
-                active = units.order_for_pass(saved["pass_index"])
+                active = training.order_for_pass(saved["pass_index"])
                 if v5.candidate_prefix(active,*saved["cursor"]) != saved["schedule_candidates"]:
                     raise ValueError("Resume cursor differs from the eligible population")
             else:
@@ -198,6 +248,12 @@ def main():
                     v5.save_checkpoint(checkpoint,saved)
             sample = subset(units)
             if args.profile_sessions:
+                if opt.compare_mixed:
+                    choices = [tuple(map(int, choice.split(":"))) for choice in opt.compare_mixed]
+                    if any(m not in (1,4,8) or not 1<=w<=32 or not 1<=l<=4 for m,w,l in choices):
+                        raise ValueError("Invalid mixed benchmark configuration")
+                    mixed_benchmark(args,units,teacher,model,optimizer,saved,sample,choices)
+                    return
                 choices = [tuple(map(int, choice.split(":"))) for choice in opt.compare_loaders]
                 if any(not 1 <= w <= 32 or not 1 <= l <= 4 for w,l in choices):
                     raise ValueError("Invalid benchmark workers or lanes")
@@ -218,7 +274,7 @@ def main():
                                 pass_origins_done=saved["schedule_candidates"], pass_origins_total=args.pass_origins_total)
                 status = "stopped"
                 if saved["step"] or initial_reviews(args, units, sample, teacher, model, reporter):
-                    status = v5.train(args, units, teacher, model, optimizer, contract, reporter, saved,
+                    status = v5.train(args, training, teacher, model, optimizer, contract, reporter, saved,
                                       session_type=BarSession, gradients_type=CachedGradients,
                                       evaluation_type=CachedEvaluation, training_sample=sample)
             except BaseException as error:

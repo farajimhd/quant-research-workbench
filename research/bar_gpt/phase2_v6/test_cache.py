@@ -12,6 +12,7 @@ from ..phase2_v5.run_train import batch_objective
 from ..v5.phase2_ar_shards.contract import BAR, FRAMES
 from .data import BarSession
 from .model import BarForecast, CachedGradients
+from .mixed_data import join_sessions, mixed_groups
 
 
 def test_causal_bar_bank_and_matching_labels():
@@ -43,6 +44,47 @@ def test_causal_bar_bank_and_matching_labels():
         p["values"][101:] *= 2
     changed = BarSession(session, teacher, 8192, "cpu")
     torch.testing.assert_close(original, model(changed.batch(ids)[0]), atol=0, rtol=0)
+
+
+def test_mixed_group_keeps_every_physical_boundary_and_target():
+    teacher = Autoencoder(parameters()).requires_grad_(False).eval()
+    inputs = []
+    for j in (2, 1):
+        pools = []
+        for frame in FRAMES:
+            pool = np.zeros(97+j, dtype=BAR)
+            pool["end_us"] = 1_700_000_000_000_000 + 10**13*j + np.arange(len(pool))*frame
+            pool["values"] = j*4 + np.arange(len(pool))[:, None]
+            pool["valid"] = 1
+            pools.append(pool)
+        ends = np.tile(np.arange(63, 63+j)[:,None],(1,5))
+        targets = [np.tile(ends[:, :1]+1,(1,k)) for k in HORIZONS]
+        targets[0][:, -1] = -1
+        inputs.append(Session(pools, ends, targets, np.arange(j), "fixture", 0))
+    combined = join_sessions(inputs, 2)
+    assert combined.update_sizes == (2,1)
+    assert combined.targets[0][:, -1].tolist() == [-1,-1,-1]
+    candidate = BarSession(combined,teacher,8192,"cpu",loss_anchors=True)
+    start = 0
+    offsets = torch.arange(-63,1)
+    for src in inputs:
+        baseline = BarSession(src,teacher,8192,"cpu",loss_anchors=True)
+        n = len(src.origins)
+        a, log, valid, evidence = baseline.batch(torch.arange(n),metrics=True)
+        b, mixed_log, mixed_valid, mixed_evidence = candidate.batch(torch.arange(start,start+n),metrics=True)
+        torch.testing.assert_close(a[0][a[1][...,None]+offsets], b[0][b[1][...,None]+offsets])
+        torch.testing.assert_close(valid,mixed_valid)
+        for x,y in zip((log[valid],evidence[0][valid],*evidence[1:],*baseline.forecast_anchors(torch.arange(n))),
+                       (mixed_log[mixed_valid],mixed_evidence[0][mixed_valid],*mixed_evidence[1:],
+                        *candidate.forecast_anchors(torch.arange(start,start+n)))):
+            torch.testing.assert_close(x,y,rtol=0,atol=0)
+        start += n
+
+
+def test_mixed_grouping_visits_each_session_once_including_tail():
+    groups, tail = mixed_groups(157,8,8)
+    np.testing.assert_array_equal(groups[0],np.arange(0,64,8))
+    np.testing.assert_array_equal(np.sort(np.r_[groups.ravel(),tail]),np.arange(157))
 
 
 def test_gradient_bridge():

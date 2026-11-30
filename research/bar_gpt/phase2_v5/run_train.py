@@ -394,6 +394,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
     rejected = 0
     compute_seconds = 0.
     first_loss = last_loss = None
+    profile_losses = []
     try:
         for number, (index, session, device) in enumerate(source):
             if stopped():
@@ -413,7 +414,20 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
             generator = torch.Generator(device="cuda").manual_seed(51771 + index + 1_000_003 * pass_index)
             order = torch.randperm(len(session.origins), generator=generator, device="cuda")
             offset = first_offset if index == first else 0
-            for ids in order[offset:].split(args.batch_size):
+            update_sizes = getattr(session, "update_sizes", ())
+            if update_sizes:
+                batches = order.split(update_sizes)
+                skip = 0
+                while skip < len(batches) and offset >= len(batches[skip]):
+                    offset -= len(batches[skip])
+                    skip += 1
+                if offset:
+                    raise ValueError("Resume cursor falls inside a mixed-session update")
+                batches = batches[skip:]
+                offset = first_offset if index == first else 0
+            else:
+                batches = order[offset:].split(args.batch_size)
+            for ids in batches:
                 if not len(ids) or stopped():
                     break
                 inputs, logs, valid, _ = device.batch(ids, window_buffer=gradients.window_buffer(len(ids)))
@@ -442,6 +456,8 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                 if args.profile_sessions:
                     first_loss = loss.clone() if first_loss is None else first_loss
                     last_loss = loss
+                    if getattr(args, "profile_loss_samples", False) and step % 10 == 0:
+                        profile_losses.append(float(loss))
                 pass_origins += len(ids)
                 candidates += traversed
                 offset += len(ids)
@@ -505,6 +521,8 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                    last_loss=float(last_loss) if last_loss is not None else None,
                    peak_gpu_bytes=torch.cuda.max_memory_allocated())
     if not reporter:
+        if profile_losses:
+            profile["loss_samples"] = profile_losses
         return profile
     write_json(args.output/"training-coverage.json", profile)
     if stopped():

@@ -13,11 +13,16 @@ class BarSession(DeviceSession):
         self.targets, self.anchors, self.loss_anchors, self.missing = [], [], [], []
         banks, rows = [], []
         base = self.num_windows = self.cache_hits = 0
+        pool_starts = getattr(session, "pool_starts", ())
         for f, (raw, valid, _, logs, features) in enumerate(packed_pools(teacher, session.pools, device, True)):
             # Window position now belongs to the temporal MLP. An unavailable
             # predecessor at the start of a pool must not borrow another frame's clock.
             features[:, 18] = 0
-            features[0, 22] = 0
+            if pool_starts:
+                starts = torch.as_tensor(pool_starts[f],device=device)
+                features[starts, 22] = 0
+            else:
+                features[0, 22] = 0
             embeddings = [teacher.readout(teacher.blocks(teacher.stem(tile)))
                           for tile in features.flatten(1).split(teacher.config.chunk_bars)]
             banks.extend(embeddings)

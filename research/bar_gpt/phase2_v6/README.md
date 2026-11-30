@@ -87,3 +87,20 @@ An isolated output with `--profile-sessions 1024` benchmarks loader workers and
 CUDA session lanes on one shuffled prefix from the same initial checkpoint. It
 reports throughput and peak memory, and admits a setting only when its
 optimizer/model state and held-out evaluation match the baseline.
+
+### Mixed optimizer batches
+
+`--mixed-sessions 4` or `--mixed-sessions 8` enables an independently
+identified sampler. Groups draw from separate locality blocks of the shuffled
+pass. The sampler preserves every eligible origin and the distribution of
+optimizer-batch sizes. Each group's origins are shuffled across those batches.
+The bank includes the full physical pools, resets predecessor gaps at each
+original pool boundary, and remaps context and target offsets within each source
+session. Validation and the fixed training sample use the same ungrouped loader.
+
+Use a new run directory to warm-start from a stopped eligible or original V6
+parent. For a matched profile, pass `--profile-sessions 1024 --compare-mixed
+1:12:3 8:12:3 4:12:3 1:12:3`. Entries mean sessions per group, CPU workers,
+and CUDA preparation lanes. Both controls and candidates visit the same source
+prefix with the same update count. Reports include batch-loss variance,
+training throughput and matched held-out metrics.
