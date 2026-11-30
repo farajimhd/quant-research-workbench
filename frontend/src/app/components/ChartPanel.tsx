@@ -723,6 +723,12 @@ export type ChartPanelHandle = {
   toggleFullscreen: () => void;
 };
 
+export type ChartViewport = {
+  timeframe: string; timeline: CandleSeriesDatum[]; logical: LogicalRange | null;
+  time: ReturnType<ReturnType<IChartApi["timeScale"]>["getVisibleRange"]>;
+  price: ReturnType<ReturnType<ISeriesApi<"Candlestick">["priceScale"]>["getVisibleRange"]>;
+};
+
 type ChartPanelProps = {
   /** Saved ARTE Backtest pages may display only persisted products. */
   persistedOnly?: boolean;
@@ -763,6 +769,10 @@ type ChartPanelProps = {
   periodStart?: string;
   reference?: ChartReference | null;
   fitOnReferenceChange?: boolean;
+  initialFocusTime?: number;
+  oscillatorHeightScale?: number;
+  viewportControlsOnly?: boolean;
+  preservedViewport?: { current: ChartViewport | undefined };
   liveEntryLine?: LiveEntryLine | null;
   daySeparatorsVisible?: boolean;
   enableFullscreen?: boolean;
@@ -969,6 +979,10 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   tickerMaxLength = 10,
   toolbarActions,
   fitOnReferenceChange = true,
+  initialFocusTime,
+  oscillatorHeightScale = 1,
+  viewportControlsOnly = false,
+  preservedViewport,
   toolbarVariant = "full",
   timeframe,
   timeframes,
@@ -1152,7 +1166,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   if (macdBpsEnabled) displayedOscillatorSeries.push(...macdBpsSeries.filter((series) => visibleColumnLookup.has(seriesSelectionKey(series))));
   displayedOscillatorSeries.push(...formingMacd.series);
   const oscillatorPaneGroups = buildOscillatorPaneGroups(displayedOscillatorSeries);
-  const oscillatorPaneTotalHeight = oscillatorPaneGroups.reduce((total, group) => total + defaultOscillatorPaneHeight(group), 0);
+  const oscillatorPaneTotalHeight = oscillatorPaneGroups.reduce((total, group) => total + defaultOscillatorPaneHeight(group.key), 0) * oscillatorHeightScale;
   const savedPricePaneHeightRef = useRef<number | null>(null);
   const savedPaneFitFrameRef = useRef<number | null>(null);
   const nativeChartHeight: CSSProperties["height"] = fullscreen
@@ -1181,6 +1195,8 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   const hasChartData = Boolean(payload?.candles.length);
   const referenceKey = reference ? `${reference.time ?? ""}:${reference.startTime ?? ""}:${reference.endTime ?? ""}:${reference.sessionDate ?? ""}:${reference.minuteOfDay ?? ""}:${reference.label ?? ""}:${reference.highlightRange ?? false}` : "";
   const viewportReferenceKey = fitOnReferenceChange ? referenceKey : "";
+  const internalViewport = useRef<ChartViewport | undefined>(undefined);
+  const lockedViewportRef = preservedViewport ?? internalViewport;
   const centerLabel = reference ? (fitOnReferenceChange ? "Center trade" : "Center origin") : "Center latest";
   const fullBlockView = !fitOnReferenceChange && initialFitMode === "all_loaded";
   const resetViewLabel = fullBlockView ? "Fit full block" : "Reset view";
@@ -1318,6 +1334,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   }
 
   function finishViewportInteraction() {
+    if (viewportControlsOnly) return;
     persistNativePaneLayout();
     scheduleScaleStabilization();
     scheduleOverlayRedrawBurst();
@@ -1367,7 +1384,33 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     suppressEarlierLoad();
     command();
     if (fitPrice) fitTradeAnnotationPriceScale();
-    window.requestAnimationFrame(scheduleOverlayRedrawBurst);
+    window.requestAnimationFrame(() => {
+      rememberViewport();
+      scheduleOverlayRedrawBurst();
+    });
+  }
+
+  function rememberViewport() {
+    const chart = priceChartRef.current;
+    if (!viewportControlsOnly || !chart || !payloadRef.current?.candles.length) return;
+    lockedViewportRef.current = {
+      timeframe: payloadRef.current.timeframe ?? timeframe, timeline: previousTimelineRef.current,
+      logical: chart.timeScale().getVisibleLogicalRange(), time: chart.timeScale().getVisibleRange(),
+      price: candleRef.current?.priceScale().getVisibleRange() ?? null,
+    };
+  }
+
+  function restoreViewport() {
+    const chart = priceChartRef.current;
+    const view = lockedViewportRef.current;
+    if (!viewportControlsOnly || !chart || !view) return;
+    const scale = chart.timeScale();
+    const next = previousTimelineRef.current;
+    const matchingTimeline = view.timeline === next || (view.timeframe === payloadRef.current?.timeframe
+      && view.timeline.length === next.length && view.timeline.every((bar, index) => bar.time === next[index].time));
+    if (matchingTimeline && view.logical) scale.setVisibleLogicalRange(view.logical);
+    else if (view.time && next.length) scale.setVisibleRange(view.time);
+    if (view.price) candleRef.current?.priceScale().setVisibleRange(view.price);
   }
 
   function focusStrategyTrade(trade: TradeAnnotation) {
@@ -1559,7 +1602,10 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     const palette = readChartPalette();
     const priceChart = createChart(priceRef.current, chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale, fullBlockView ? 0.001 : undefined));
     // Saved/certified pages never seize a viewport when more bars arrive.
-    priceChart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !persistedOnly });
+    priceChart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !persistedOnly, lockVisibleTimeRangeOnResize: viewportControlsOnly });
+    if (viewportControlsOnly) priceChart.applyOptions({
+      handleScroll: false, handleScale: false, layout: { panes: { enableResize: false } },
+    });
     priceChartRef.current = priceChart;
     if (labeling) setLabelingChart(priceChart);
     const candleSeries = priceChart.addSeries(CandlestickSeries, {
@@ -1640,12 +1686,13 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     observer.observe(priceRef.current);
     resizeObserverRef.current = observer;
     paneResizeObserverRef.current = new ResizeObserver(() => {
+      syncConfiguredPaneHeights();
       layoutNativePaneOverlays();
       scheduleOverlayRedraw();
     });
     overlayInteractionCleanupRef.current = attachOverlayRedrawListeners(priceRef.current, scheduleOverlayRedraw, scheduleOverlayRedrawBurst);
     crosshairInputCleanupRef.current = attachZoomNormalizedCrosshairInput(priceRef.current);
-    wheelZoomCleanupRef.current = attachFastWheelZoom(priceRef.current, priceChart);
+    if (!viewportControlsOnly) wheelZoomCleanupRef.current = attachFastWheelZoom(priceRef.current, priceChart);
     window.requestAnimationFrame(() => resizeCharts());
     return () => cleanupChartRuntime();
   }, []);
@@ -1658,7 +1705,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     payloadRef.current = payload;
     if (!payload || !priceChartRef.current || !candleRef.current || !volumeRef.current) return;
     const viewportIdentity = `${ticker}:${timeframe}:${viewportReferenceKey || "no-reference"}`;
-    if (!fitOnReferenceChange && previousPayload !== payload && previousPayload?.candles === payload.candles
+    if ((!viewportControlsOnly || lockedViewportRef.current) && !fitOnReferenceChange && previousPayload !== payload && previousPayload?.candles === payload.candles
         && previousPayload.volume === payload.volume && viewportIdentityRef.current === viewportIdentity) {
       drawReferenceLine(priceChartRef.current, referenceLayerRef.current, payload.candles,
         showReferenceLineRef.current ? referenceRef.current : null);
@@ -1679,7 +1726,8 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       && nextCandleWindow.first < candleWindowRef.current.first
     );
     const shouldAutoFit = payload.candles.length > 0 && fitKey !== fittedChartKeyRef.current
-      && !userViewportClaimedRef.current && (!persistedOnly || !fittedChartKeyRef.current);
+      && !userViewportClaimedRef.current && (!persistedOnly || !fittedChartKeyRef.current)
+      && (!viewportControlsOnly || (!lockedViewportRef.current && initialFocusTime != null));
     const autoFitDeferred = shouldAutoFit && deferInitialFitUntilLoaded && loading;
     const preserveViewport = !shouldAutoFit || autoFitDeferred;
     const currentRange = preserveViewport ? priceChartRef.current.timeScale().getVisibleLogicalRange() : null;
@@ -1715,7 +1763,10 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         if (!currentPayload || !priceChartRef.current || userViewportClaimedRef.current) return;
         suppressEarlierLoad();
         candleRef.current?.priceScale().applyOptions({ autoScale: true });
-        if (initialFitMode === "all_loaded") {
+        if (viewportControlsOnly && initialFocusTime != null) {
+          fitAroundReference(priceChartRef.current, currentPayload.candles, {time:initialFocusTime},
+            timeframe, chartSettingsRef.current.hideEmptyIntervals);
+        } else if (initialFitMode === "all_loaded") {
           priceChartRef.current.timeScale().fitContent();
         } else if (reference) {
           fitAroundReference(priceChartRef.current, currentPayload.candles, reference, timeframe, chartSettingsRef.current.hideEmptyIntervals);
@@ -1728,22 +1779,25 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
           const scale = candleRef.current?.priceScale();
           const range = scale?.getVisibleRange();
           if (range && !labeling && !userViewportClaimedRef.current) scale?.setVisibleRange(range);
+          rememberViewport();
         });
       }, 20);
     } else {
       suppressEarlierLoad();
-      if (earlierBarsPrepended && currentTimeRange) {
+      if (viewportControlsOnly) {
+        restoreViewport();
+      } else if (earlierBarsPrepended && currentTimeRange) {
         priceChartRef.current.timeScale().setVisibleRange(currentTimeRange);
       } else if (currentRange) {
         const shift = (followLatest ? appended : 0) - removed;
         priceChartRef.current.timeScale().setVisibleLogicalRange({ from: currentRange.from + shift, to: currentRange.to + shift });
       }
       drawCurrentRegions();
-      if (currentPriceRange && !labeling) candleRef.current.priceScale().setVisibleRange(currentPriceRange);
+      if (!viewportControlsOnly && currentPriceRange && !labeling) candleRef.current.priceScale().setVisibleRange(currentPriceRange);
       scheduleOverlayRedrawBurst();
     }
-  }, [deferInitialFitUntilLoaded, effectiveChartSettings.hideEmptyIntervals, fitOnReferenceChange, initialFitMode,
-    loading, payload, reference, ticker, timeframe, viewportReferenceKey]);
+  }, [deferInitialFitUntilLoaded, effectiveChartSettings.hideEmptyIntervals, fitOnReferenceChange, initialFitMode, initialFocusTime,
+    loading, payload, reference, ticker, timeframe, viewportControlsOnly, viewportReferenceKey]);
 
   useEffect(() => {
     if (!forecastCandleRef.current || !payload || (payload.timeframe && payload.timeframe !== timeframe)) return;
@@ -1782,20 +1836,26 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   }, [payload, visibleColumnKey, timeframe, oscillatorThresholdSettings, emaCurvature, emaUnits, emaLength, formingMacd.series]);
 
   useEffect(() => {
-    if (!persistedOnly || !payload?.candles.length || savedPricePaneHeightRef.current) return;
+    if (!persistedOnly || oscillatorHeightScale !== 1 || !payload?.candles.length || savedPricePaneHeightRef.current) return;
     const frame = window.requestAnimationFrame(() => {
       const height = priceChartRef.current?.panes()[0]?.getHeight() ?? 0;
       if (height > 0 && !savedPricePaneHeightRef.current) savedPricePaneHeightRef.current = height;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [persistedOnly, payload?.candles.length]);
+  }, [persistedOnly, oscillatorHeightScale, payload?.candles.length]);
 
   function applyChartAppearance() {
     const palette = readChartPalette();
     const priceChart = priceChartRef.current;
     if (priceChart && priceRef.current) {
-      priceChart.applyOptions(chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale, fullBlockView ? 0.001 : undefined));
+      const options = chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale, fullBlockView ? 0.001 : undefined);
+      if (viewportControlsOnly) {
+        options.timeScale.barSpacing = priceChart.timeScale().options().barSpacing;
+        options.layout.panes.enableResize = false;
+      }
+      priceChart.applyOptions(options);
       priceChart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !persistedOnly });
+      restoreViewport();
       candleRef.current?.applyOptions(candleSeriesOptions(chartSettingsRef.current));
       if (payloadRef.current && volumeRef.current) {
         syncRendererData(volumeRef.current, volumeDataForSettings(payloadRef.current, chartSettingsRef.current) as unknown as RendererDatum[], volumeStyleKey(chartSettingsRef.current));
@@ -1895,9 +1955,9 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       if (created) runtime.seriesKeys.forEach((key) => {
         indicatorSeriesRef.current.get(key)?.priceScale().applyOptions({ autoScale: true });
       });
-      chart.panes()[runtime.paneIndex]?.setStretchFactor(paneStretchFactors[group.key] ?? 1);
+      if (oscillatorHeightScale === 1) chart.panes()[runtime.paneIndex]?.setStretchFactor(paneStretchFactors[group.key] ?? 1);
     });
-    if (!persistedOnly || !savedPricePaneHeightRef.current) {
+    if (oscillatorHeightScale === 1 && (!persistedOnly || !savedPricePaneHeightRef.current)) {
       chart.panes()[0]?.setStretchFactor(paneStretchFactors.price ?? 3.25);
     }
     if (persistedOnly && paneSetChanged) {
@@ -1911,7 +1971,18 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         resizeCharts();
       });
     }
+    syncConfiguredPaneHeights();
     layoutNativePaneOverlays();
+  }
+
+  function syncConfiguredPaneHeights() {
+    if (oscillatorHeightScale === 1) return;
+    const panes = priceChartRef.current?.panes();
+    oscillatorPaneRuntimesRef.current.forEach((runtime, key) => {
+      const pane = panes?.[runtime.paneIndex];
+      const height = defaultOscillatorPaneHeight(key) * oscillatorHeightScale;
+      if (pane && Math.abs(pane.getHeight() - height) > 1) pane.setHeight(height);
+    });
   }
 
   function updateOscillatorPaneTimeline(runtime: OscillatorPaneRuntime, timeline: CandleSeriesDatum[]) {
@@ -2297,12 +2368,14 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
           layoutNativePaneOverlays();
         }
       });
-    } else {
+    } else if (oscillatorHeightScale === 1) {
       priceChartRef.current?.panes()[0]?.setStretchFactor(paneStretchFactors.price ?? 3.25);
       oscillatorPaneRuntimesRef.current.forEach((runtime, key) => {
         priceChartRef.current?.panes()[runtime.paneIndex]?.setStretchFactor(paneStretchFactors[key] ?? 1);
       });
     }
+    syncConfiguredPaneHeights();
+    restoreViewport();
     layoutNativePaneOverlays();
     scheduleOverlayRedrawBurst();
   }
@@ -2359,17 +2432,17 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       className={`chart-shell${fullscreen ? " fullscreen" : ""}${fillHeight ? " fill-height" : ""}`}
       data-candle-count={payload?.candles.length ?? 0}
       onPointerDownCapture={(event) => {
-        if ((event.target as HTMLElement).closest(".chart-pane-canvas")) claimViewportForUser(event.target);
+        if (!viewportControlsOnly && (event.target as HTMLElement).closest(".chart-pane-canvas")) claimViewportForUser(event.target);
       }}
       onPointerMoveCapture={(event) => {
-        if (event.buttons !== 0 && (event.target as HTMLElement).closest(".chart-pane-canvas")) {
+        if (!viewportControlsOnly && event.buttons !== 0 && (event.target as HTMLElement).closest(".chart-pane-canvas")) {
           scheduleScaleStabilization();
         }
       }}
       onPointerCancelCapture={finishViewportInteraction}
       onPointerUpCapture={finishViewportInteraction}
       onWheelCapture={(event) => {
-        if ((event.target as HTMLElement).closest(".chart-pane-canvas")) {
+        if (!viewportControlsOnly && (event.target as HTMLElement).closest(".chart-pane-canvas")) {
           claimViewportForUser(event.target);
           scheduleScaleStabilization();
           scheduleOverlayRedrawBurst();
@@ -5098,8 +5171,8 @@ function formatOscillatorPaneLabel(group: OscillatorPaneGroup) {
   return `${group.series.length} indicators`;
 }
 
-function defaultOscillatorPaneHeight(group: OscillatorPaneGroup) {
-  return group.key === "oscillator:microstructure" ? 200 : 190;
+function defaultOscillatorPaneHeight(key: string) {
+  return key === "oscillator:microstructure" ? 200 : 190;
 }
 
 function oscillatorPaneKey(series: ChartSeries) {

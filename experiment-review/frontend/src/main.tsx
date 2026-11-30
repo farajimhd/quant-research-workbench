@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, BarChart3, ChartNoAxesCombined, FlaskConical, FolderOpen, Layers3, List, RotateCcw, Search } from "lucide-react";
+import { Activity, BarChart3, ChartNoAxesCombined, FlaskConical, FolderOpen, Layers3, List, Maximize2, Minimize2, RotateCcw, Search } from "lucide-react";
 import { WorkspaceWindow, type WorkspaceWindowLayout } from "../shared/components/WorkspaceCanvas";
 import { APP_THEMES, applyThemeDefinition, type AppThemeId } from "../shared/theme";
 import { Breakdown, Comparison, Curves, Evidence, RunLogs, type Bucket } from "./Panels";
@@ -94,7 +94,12 @@ function App() {
       w:id==="origin-chart" || id==="tickers" ? width : Math.min(width,1000),
       h:id==="origin-chart" ? 720 : id==="tickers" ? 520 : 430 };
   };
-  const update=(id: Id,patch: Partial<WorkspaceWindowLayout>)=>setLayouts(v=>({...v,[id]:{ ...layout(id),...patch }}));
+  const update=(id: Id,patch: Partial<WorkspaceWindowLayout>)=>setLayouts(v=>({...v,[id]:{ ...(v[id] ?? layout(id)),...patch }}));
+  const raise=(id: Id)=>setLayouts(current=>{
+    const active = current[id] ?? layout(id);
+    const otherTop = Math.max(0,...opened.filter(key=>key!==id).map(key=>current[key]?.z ?? 1));
+    return active.z>otherTop ? current : {...current,[id]:{...active,z:otherTop+1}};
+  });
   const catalog = [{id:"progress" as const, title:"Run progress", icon:Activity, group:"Monitor",
                     hint:"See pass progress, throughput, GPU use, and ETAs.", open:progressOpen},
     ...(Object.keys(CATALOG) as Id[]).map(id=>({id,...CATALOG[id],open:opened.includes(id)}))];
@@ -135,6 +140,16 @@ function App() {
 
   const extent = Math.max(450,...opened.map(id=>{const l=layout(id);return l.y+(l.minimized ? 28:l.h)+8;}));
   const fullscreen = opened.find(id=>layouts[id]?.fullscreen);
+  useEffect(()=>{
+    if (!fullscreen) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key==="Escape" && !event.defaultPrevented) {
+        setLayouts(current=>({...current,[fullscreen]:{...current[fullscreen]!,fullscreen:false}}));
+      }
+    };
+    window.addEventListener("keydown",close);
+    return ()=>window.removeEventListener("keydown",close);
+  },[fullscreen,setLayouts]);
   return <main className="experiment-shell">
     <header className="review-top">
       <div className="review-brand"><FlaskConical size={19}/><div><span>Research</span><h1>Experiment Review</h1></div></div>
@@ -160,17 +175,23 @@ function App() {
       Indexing chart history · {number(100*run.indexed/run.journal_bytes,1)}% read. Saved evaluations are available now.
     </p>}
     {progressOpen && <RunProgress run={run} onClose={()=>setProgressOpen(false)}/>}
-    <div className={`review-canvas ${compact?"review-compact":""}`} ref={canvas}
-      style={compact ? undefined : { minHeight: fullscreen ? 650 : extent }}>
+    <div className={`review-canvas ${compact?"review-compact":""}`} ref={canvas} data-maximized={Boolean(fullscreen)}
+      style={compact ? undefined : { minHeight: extent }}>
       {opened.map(id=>{
         const { title,icon:Icon }=CATALOG[id];
-        if(compact) return <section className="review-stack" id={"review-panel-"+id} key={id}><header><Icon size={15}/>{title}
-          <button className="toolbar-button compact" aria-label={`Close ${title}`} onClick={()=>setOpened(v=>v.filter(k=>k!==id))}>×</button>
+        const maximized=fullscreen===id;
+        if(compact) return <section className="review-stack" data-maximized={maximized} id={"review-panel-"+id} key={id}><header><Icon size={15}/>{title}
+          <div className="review-stack-actions">
+            <button className="toolbar-button compact" aria-label={`${maximized?"Exit fullscreen":"Fullscreen"} ${title}`}
+              onClick={()=>update(id,{fullscreen:!maximized,minimized:false})}>{maximized?<Minimize2 size={13}/>:<Maximize2 size={13}/>}</button>
+            <button className="toolbar-button compact" aria-label={`Close ${title}`} onClick={()=>setOpened(v=>v.filter(k=>k!==id))}>×</button>
+          </div>
         </header><div className="review-panel-body">{renderPanel(id)}</div></section>;
-        return <div key={id} style={{display:"contents",visibility: fullscreen && fullscreen!==id ? "hidden" : "visible"}}>
+        return <div key={id} className="review-window-frame" data-maximized={maximized}
+          onPointerDownCapture={()=>raise(id)} onFocusCapture={()=>raise(id)}>
           <WorkspaceWindow id={id} title={title} compact icon={<Icon size={15}/>} layout={layout(id)}
             canvasTargets={[]} canPopOut={false} meta={{status:runQuery.error?"stale":run?"ready":"idle",sourceLabel:"Local artifacts"}}
-            onFocus={()=>{if(layout(id).z<Math.max(1,...opened.map(k=>layout(k).z)))update(id,{z:Math.max(1,...opened.map(k=>layout(k).z))+1});}}
+            onFocus={()=>raise(id)}
             onLayoutChange={(_,patch)=>update(id,patch)} onClose={()=>setOpened(v=>v.filter(k=>k!==id))}
             onMoveToCanvas={()=>{}} onPopOut={()=>{}}><div className="review-panel-body" id={"review-panel-"+id}>{renderPanel(id)}</div></WorkspaceWindow>
         </div>;

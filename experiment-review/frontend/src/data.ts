@@ -9,7 +9,7 @@ export type Run = {
 export type Evaluation = { id: string; scope: string; step?: number; origins?: number; sessions?: number; loss?: number };
 export type Report = Record<string, number | string | null>;
 export type Points = [number, number][];
-export type Detail = { available: boolean; truncated: boolean; schema?: string;
+export type Detail = { available: boolean; truncated: boolean; schema?: string; step?: number | null;
   rows: Record<string, string | number | null>[] };
 
 export function useLocal<T>(key: string, initial: T) {
@@ -21,8 +21,8 @@ export function useLocal<T>(key: string, initial: T) {
   return [value, set] as const;
 }
 
-export function useRead<T>(url: string | null, interval = 0) {
-  const [result, set] = useState<{ url: string; data?: T; error?: string }>();
+export function useRead<T>(url: string | null, interval = 0, retainKey?: string) {
+  const [result, set] = useState<{ url: string; retainKey?: string; data?: T; error?: string }>();
   const resultRef = useRef(result);
   resultRef.current = result;
   useEffect(() => {
@@ -37,9 +37,11 @@ export function useRead<T>(url: string | null, interval = 0) {
           throw Error(problem.error ?? "Experiment data is unavailable");
         }
         const data = await response.json() as T;
-        if (!controller.signal.aborted) set({ url, data });
+        if (!controller.signal.aborted) set({ url, retainKey, data });
       } catch (e) {
-        if (!controller.signal.aborted) set({ url, data: resultRef.current?.url === url ? resultRef.current?.data : undefined,
+        const previous = resultRef.current;
+        if (!controller.signal.aborted) set({ url, retainKey,
+          data: previous?.url === url || (retainKey !== undefined && previous?.retainKey === retainKey) ? previous?.data : undefined,
           error: e instanceof Error ? e.message : "Read failed" });
       } finally {
         if (interval && !controller.signal.aborted) timer = window.setTimeout(read, interval);
@@ -47,8 +49,9 @@ export function useRead<T>(url: string | null, interval = 0) {
     };
     void read();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [url, interval]);
-  return result?.url === url && result ? result : { data: undefined, error: undefined };
+  }, [url, interval, retainKey]);
+  return result && (result.url === url || (retainKey !== undefined && result.retainKey === retainKey))
+    ? result : { data: undefined, error: undefined };
 }
 
 export const integer = (n?: number | null) => typeof n === "number" ? n.toLocaleString() : "—";

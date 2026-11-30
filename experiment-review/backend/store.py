@@ -347,7 +347,7 @@ class Store:
                         or filename != name and kind == "tickers" and price is None and "price_band" in row):
                     continue
                 selected.append(row)
-            return dict(available=True, rows=selected[:limit], schema=data.get("schema"),
+            return dict(available=True, rows=selected[:limit], schema=data.get("schema"), step=data.get("step"),
                         truncated=limit is not None and len(selected)>limit)
         return dict(available=False, rows=[], truncated=False)
 

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
-import type { ChartPayload } from "../shared/chart/app/components/ChartPanel";
+import type { ChartPayload, ChartViewport } from "../shared/chart/app/components/ChartPanel";
 import { integer, movesV2, number, pricesV2, useRead, type Detail, type Evaluation } from "./data";
 import type { Bucket } from "./Panels";
 
@@ -118,7 +118,7 @@ type OHLC = (number | null)[];
 type Bar = { time: number; ohlc: OHLC; volume: number | null };
 const candleSides = ["trade", "bid", "ask"] as const;
 type Side = typeof candleSides[number];
-type ForecastBlock = Record<Side, Bar[]>;
+type ForecastBlock = Record<Side, Bar[]> & { timeframe: string; origin_count: number };
 type ForecastPath = { origin: number; input_end: number;
   outcomes: { horizon: number; actual: Bar | null; predicted: OHLC; close_error: number | null }[] };
 const clock = new Intl.DateTimeFormat("en-US",{ timeZone:"America/New_York", dateStyle:"medium",timeStyle:"medium" });
@@ -137,23 +137,27 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const [instrument, setInstrument] = useState(selection?.instrument ?? "");
   const [timeframe, setTimeframe] = useState(sampleHorizon.split("/")[0]);
   const [side, setSide] = useState<Side>("trade");
+  const [selectedDate, setSelectedDate] = useState("");
   const [picked, setPicked] = useState("");
   const [series, setSeries] = useState({ forecast:true, errors:true });
   const [matchBucket, setMatchBucket] = useState(true);
   const report = reports.find(candidate=>candidate.scope===scope);
   const args = new URLSearchParams({ scope, step:String(report?.step ?? ""), horizon:sampleHorizon });
-  const source = useRead<Detail>(report?.step!=null ? base+"/forecasts?"+args : null, 6000);
+  const source = useRead<Detail>(report?.step!=null ? base+"/forecasts?"+args : null, 6000,
+    `${base}:${scope}:${sampleHorizon}`);
   const samples = source.data;
   const rows = useMemo(()=>(samples?.rows ?? []).filter(row=>row.path_id && row.ticker),[samples]);
   const tickers = useMemo(()=>new Map(rows.map(row=>[String(row.instrument_key ?? row.ticker),String(row.ticker)] as const)
     .sort((a,b)=>a[1].localeCompare(b[1]))),[rows]);
   const selectedInstrument = instrument || tickers.keys().next().value || "";
+  useEffect(()=>{
+    if (!instrument && selectedInstrument) setInstrument(selectedInstrument);
+  },[instrument,selectedInstrument]);
   const ticker = tickers.get(selectedInstrument) ?? (selection?.instrument===selectedInstrument ? selection?.ticker : undefined);
   const bucket = selection?.report.scope===scope && selection.instrument===selectedInstrument ? selection.bucket : null;
   const available = useMemo(()=>rows.filter(row=>String(row.instrument_key ?? row.ticker)===selectedInstrument &&
       (!matchBucket || !bucket || (row.price_band===bucket.price && row.move_bin===bucket.move)))
     .sort((a,b)=>Number(b.abs_error)-Number(a.abs_error)),[rows,selectedInstrument,matchBucket,bucket]);
-  const example = available.find(row=>row.path_id===picked) ?? available[0];
   // The evidence writer records origin_at in New York time, the session calendar of the shard.
   const blocks = useMemo(() => {
     const sessions = new Map<string, typeof available>();
@@ -163,20 +167,33 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       if (session) session.push(row);
       else sessions.set(date,[row]);
     }
-    return [...sessions.entries()];
-  }, [available]);
-  const blockIndex = blocks.findIndex(([date])=>date===String(example?.origin_at).slice(0,10));
+    if (selectedDate && !sessions.has(selectedDate)) sessions.set(selectedDate,[]);
+    return [...sessions.entries()].sort(([left],[right])=>left.localeCompare(right));
+  }, [available,selectedDate]);
+  const preferredDate = selectedDate || String(available[0]?.origin_at ?? "").slice(0,10);
+  const blockIndex = blocks.findIndex(([date])=>date===preferredDate);
   const [blockDate, origins] = blocks[blockIndex] ?? ["", []];
+  useEffect(()=>{
+    if (blockDate && !selectedDate) setSelectedDate(blockDate);
+  },[blockDate,selectedDate]);
+  const example = origins.find(row=>row.path_id===picked) ?? origins[0];
+  const blockKey = `${scope}:${selectedInstrument}:${blockDate}`;
+  const preservedViewport = useMemo((): {current: ChartViewport | undefined} =>
+    ({current:undefined}), [blockKey]);
   const originIndex = origins.indexOf(example);
-  const chooseBlock = (index: number) => setPicked(String(blocks[index][1][0].path_id));
-  const pathArgs = new URLSearchParams({ scope:report?.scope ?? "", step:String(report?.step ?? ""),
+  const chooseBlock = (index: number) => {
+    setSelectedDate(blocks[index][0]);
+    setPicked("");
+  };
+  const pathArgs = new URLSearchParams({ scope, step:String(samples?.step ?? report?.step ?? ""),
     id:String(example?.path_id ?? ""), timeframe });
   const blockArgs = new URLSearchParams(pathArgs);
   blockArgs.set("id",String(origins[0]?.path_id ?? ""));
   pathArgs.set("context","0");
-  const block = useRead<ForecastBlock>(origins.length ? base+"/forecast-block?"+blockArgs : null);
+  const block = useRead<ForecastBlock>(origins.length ? base+"/forecast-block?"+blockArgs : null, 0, blockKey);
   const response = useRead<ForecastPath>(example ? base+"/forecast-path?"+pathArgs : null);
   const path = response.data;
+  const chartTimeframe = block.data?.timeframe ?? timeframe;
   const observedBars = block.data?.[side];
   const observed = useMemo(() => {
     if (!observedBars) return null;
@@ -187,36 +204,38 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       volume:side==="trade" ? bars.map(bar=>({time:bar.price.time,value:bar.volume ?? NaN,color:volumeColor})) : [],
     };
   }, [observedBars,side,theme]);
-  const inputEnd = path?.input_end;
+  const visiblePath = chartTimeframe===timeframe ? path : undefined;
+  const inputEnd = visiblePath?.input_end;
+  const firstTarget = visiblePath?.outcomes.find(row=>row.actual)?.actual?.time;
   const reference = useMemo(()=>inputEnd==null ? undefined :
     {time:inputEnd,label:"Last completed input bar"},[inputEnd]);
   const payload = useMemo<ChartPayload|null>(() => {
     if (!observed) return null;
     const color = getComputedStyle(document.documentElement).getPropertyValue("--metric-accent-4").trim();
-    const outcomes = side==="trade" ? path?.outcomes ?? [] : [];
+    const outcomes = side==="trade" ? visiblePath?.outcomes ?? [] : [];
     const forecast = outcomes.flatMap(row=>row.actual ? candle(row.actual.time,row.predicted) : []);
     const close = outcomes.flatMap(row=>row.actual && row.predicted[3]!=null ?
       [{time:row.actual.time,value:row.predicted[3]}] : []);
     const errors = outcomes.flatMap(row=>row.actual && row.close_error!=null ?
       [{time:row.actual.time,value:row.close_error}] : []);
     return {
-      timeframe, ...observed, regions:[], markers:[],
+      timeframe:chartTimeframe, ...observed, regions:[], markers:[],
       forecast_candles:series.forecast ? forecast.map(bar=>({...bar,color:"transparent",borderColor:color,wickColor:color})) : [],
       overlay_series:side==="trade" && series.forecast ? [{column:"forecast",label:"Forecast close",style:"line",color,lineStyle:"dashed",
         lineWidth:2,affectsPriceScale:true,data:close}] : [],
       oscillator_series:side==="trade" && series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",
         color:"var(--canvas-link-orange)",opacity:0.52,lineWidth:1,data:errors}] : [],
     };
-  },[observed,path,timeframe,side,series,theme]);
+  },[observed,visiblePath,chartTimeframe,side,series,theme]);
   return <div className="review-origin">
     <div className="review-ticker-toolbar">
       <label>Evaluation <select aria-label="Evaluation" value={scope}
-        onChange={e=>{setScope(e.target.value);setInstrument("");setPicked("");}}>
+        onChange={e=>{setScope(e.target.value);setInstrument("");setPicked("");setSelectedDate("");}}>
         {scopes.map(([value,label])=><option key={value} value={value}>{label}</option>)}
       </select></label>
-      <span className="review-muted">Latest saved · step {integer(report?.step)} · sampled at {sampleHorizon}</span>
+      <span className="review-muted">Step {integer(samples?.step ?? report?.step)} · sampled at {sampleHorizon}</span>
       <label>Ticker <select aria-label="Ticker" value={selectedInstrument} disabled={!tickers.size}
-        onChange={e=>{setInstrument(e.target.value);setPicked("");}}>
+        onChange={e=>{setInstrument(e.target.value);setPicked("");setSelectedDate("");}}>
         {selectedInstrument && !tickers.has(selectedInstrument) && <option value={selectedInstrument}>{ticker ?? "Selected ticker"}</option>}
         {!selectedInstrument && <option value="">No sampled tickers</option>}
         {[...tickers].map(([key,name])=><option key={key} value={key}>{name}</option>)}
@@ -224,26 +243,29 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
     </div>
     {!samples && <p className="review-empty">{source.error ??
       (report ? "Loading sampled origins…" : "No report has been saved for this evaluation scope.")}</p>}
-    {samples && !available.length && <p className="review-empty">{!samples.available
+    {samples && !available.length && !blockDate && <p className="review-empty">{!samples.available
       ? "No forecast samples saved for this evaluation step."
       : tickers.size ? "No sampled origins for this selection. Choose another ticker or clear the price × move filter."
       : "No chart-ready samples at this horizon."}</p>}
     {bucket && <label><input type="checkbox" checked={matchBucket}
       onChange={e=>{setMatchBucket(e.target.checked);setPicked("");}} /> Limit origins to the selected price × move bucket</label>}
-    {example && <>
+    {blockDate && <>
       <div className="review-ticker-toolbar review-ticker-constraints">
-        <span>Session candles · ET</span>
+        <span>Session candles · ET{block.data ? ` · ${integer(origins.length)} saved origins of ${integer(block.data.origin_count)} source clocks` : ""}</span>
         {path && <span className="review-muted">Origin {clock.format(path.origin*1000)} ET</span>}
+        {!origins.length && <span role="status">No saved forecast origins for this block at this step.</span>}
+        {origins.length>0 && chartTimeframe!==timeframe && !block.error && <span role="status">Loading {timeframe} candles…</span>}
         {side==="trade" ? <>
           <label><input type="checkbox" checked={series.forecast} onChange={e=>setSeries({...series,forecast:e.target.checked})}/> Forecast candles and close</label>
           <label><input type="checkbox" checked={series.errors} onChange={e=>setSeries({...series,errors:e.target.checked})}/> Close errors</label>
         </> : <span className="review-muted">Observed quotes · saved forecasts cover trade candles</span>}
       </div>
       <Suspense fallback={<p className="review-empty">Loading chart tools…</p>}>
-      <ChartPanel key={`${scope}:${selectedInstrument}:${blockDate}:${timeframe}:${side}`}
+      <ChartPanel key={`${blockKey}:${chartTimeframe}`}
         persistedOnly toolbarVariant="compact" tickerEditable={false} fitOnReferenceChange={false}
-        showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen
-        settingsStorageKey="experiment-review:forecast-chart" ticker={ticker ?? ""} timeframe={timeframe}
+        viewportControlsOnly preservedViewport={preservedViewport} initialFocusTime={firstTarget ?? inputEnd} oscillatorHeightScale={0.5}
+        showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen={false}
+        settingsStorageKey="experiment-review:forecast-chart" ticker={ticker ?? ""} timeframe={chartTimeframe}
         timeframes={frames} onTimeframeChange={setTimeframe} onTickerChange={()=>{}}
         onVisibleColumnsChange={()=>{}} visibleColumns={["forecast","error"]} featureOptions={[]} indicatorOptions={[]}
         toolbarActions={<div className="review-chart-nav">
@@ -264,8 +286,9 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
           <div className="review-chart-step" role="group" aria-label="Sampled forecast origin">
             <button type="button" className="toolbar-button" aria-label="Previous origin" disabled={originIndex<=0}
               onClick={()=>setPicked(String(origins[originIndex-1].path_id))}><ChevronLeft size={15}/></button>
-            <label>Origin <select aria-label="Sampled origin" value={String(example.path_id)}
+            <label>Saved origin <select aria-label="Sampled origin" value={String(example?.path_id ?? "")} disabled={!origins.length}
               onChange={e=>setPicked(e.target.value)}>
+              {!origins.length && <option value="">No saved origins</option>}
               {origins.map((row,index)=><option key={row.path_id} value={String(row.path_id)}>
                 {String(row.origin_at).slice(11,19)} · {index+1}/{origins.length}
               </option>)}
@@ -274,7 +297,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
               onClick={()=>setPicked(String(origins[originIndex+1].path_id))}><ChevronRight size={15}/></button>
           </div>
         </div>}
-        reference={reference} payload={payload} loading={!block.error && !observed}
+        reference={reference} payload={payload} loading={origins.length>0 && !block.error && !observed}
         errorMessage={block.error} baseHeight={350} initialFitMode="all_loaded" />
       </Suspense>
       {response.error && <p className="review-empty" role="status">{response.error}</p>}

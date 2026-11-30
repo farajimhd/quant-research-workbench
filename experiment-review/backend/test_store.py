@@ -27,7 +27,9 @@ def test_forecast_block_contains_all_sides_and_keeps_origin_targets(tmp_path):
                  origin_us=64_000_000, ohlc=[[100] * 4] * sum(width for _, width in FRAMES))
 
     block = chart(tmp_path, saved, "1s", block=True)
-    assert all(len(bars) == 80 for bars in block.values())
+    assert block["timeframe"] == "1s"
+    assert block["origin_count"] == 2
+    assert all(len(block[side]) == 80 for side in ("trade", "bid", "ask"))
     assert block["bid"][66]["ohlc"] == [99., 99., 99., None]
     assert block["ask"][66]["ohlc"] == [101.] * 4
     for offset in (0, 1):

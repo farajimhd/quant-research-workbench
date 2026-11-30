@@ -53,8 +53,9 @@ def chart(release, saved, timeframe, *, block=False, include_context=True):
         return dict(time=int(record["end_us"])/1e6, ohlc=values, volume=volume)
 
     if block:
-        return {side: [bar(record, offset) for record in pool]
-                for side, offset in (("trade", 0), ("bid", 6), ("ask", 12))}
+        return dict(timeframe=timeframe, origin_count=len(data["clocks"]),
+                    **{side: [bar(record, offset) for record in pool]
+                       for side, offset in (("trade", 0), ("bid", 6), ("ask", 12))})
 
     offset = sum(width for _, width in FRAMES[:frame])
     outcome = []
