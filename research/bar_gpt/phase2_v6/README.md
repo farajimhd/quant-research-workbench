@@ -1,5 +1,22 @@
 # Phase 2 frozen physical-bar cache trial
 
+## Aligned cross-timeframe objective
+
+Fork a stopped eligible mixed-session run into a new directory using
+`run_eligible --parent <stopped-run> --eligibility <sealed-index> --output <new-run> --source-revision <commit> --consistency-weight 0.05`.
+This retains the optimizer, learning-rate schedule, RNG, and exact traversal
+cursor. Resume the fork with the usual `--resume` command. Add
+`--profile-sessions 12` and use a separate output to compare the old and new
+loss on the same prefix and audit the stored holdout rollups.
+
+The source interval ends must prove that ten 1s candles tile a 10s target or
+six 10s candles tile a 1m target. The auxiliary term requires all trade OHLC
+masks and uses a robust log-price loss with a 10 log-bps transition. It compares
+the rollup to the direct forecast and to the coarse source candle, weighting
+the two comparisons equally. The original heads and objective stay in place.
+Local metrics include eligible coverage, forecast disagreement, coarse
+target error for the rollup, and source-to-source rollup error.
+
 The bounded launcher reads the stopped Phase 2 parent and restores its certified session cursor, order, FP32 settings, frozen V29 decoder, six loss weights, and AdamW schedule. The control keeps full V29. The candidate uses V29's frozen per-bar stem, blocks and readout once per physical pool row. Absolute clocks and same-pool predecessor gaps remain causal. Relative window position is omitted from the bar encoder and supplied by the ordered 2,048-input temporal projection. Only the 64D summaries are shared within an optimizer update. The new GELU and residual MLP feed the previous cross-timeframe network and decoder.
 
 The default comparison inherits all shared forecast weights and AdamW moments. Use `--fresh` on both arms to compare early learning with fresh forecast weights at the same data cursor and learning rate. Profile outputs and W&B metrics are isolated from the parent. All checkpoints stay local. The launcher writes before/after development metrics and bounded training throughput, with no automatic full run.

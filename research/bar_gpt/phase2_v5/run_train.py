@@ -144,18 +144,24 @@ def batch_objective(teacher, out, logs, valid, args, anchors=()):
             if args.loss_weights else objective(teacher, out, logs, valid))
 
 
+def loss_context(device, ids, args):
+    anchors = device.forecast_anchors(ids) if args.loss_weights and args.loss_weights.uses_anchor else ()
+    return (*anchors, device.consistency_mask(ids)) if getattr(args, "consistency_weight", 0) else anchors
+
+
 def graph_buffers(arguments, bucket):
     return tuple(x.new_zeros((bucket, *x.shape[1:])) for x in arguments)
 
 
-def stage_graph_batch(buffers, arguments, n, mask_positions):
+def stage_graph_batch(buffers, arguments, n):
     for dst, src in zip(buffers, arguments):
         dst[:n].copy_(src)
     if n < len(buffers[0]):
         # Extra rows have no effect on per-example LayerNorm and are
         # excluded from all losses and counters by their validity masks.
-        for index in mask_positions:
-            buffers[index][n:].zero_()
+        for buffer in buffers:
+            if buffer.dtype == torch.bool:
+                buffer[n:].zero_()
 
 
 class GraphInputs:
@@ -170,6 +176,8 @@ class ForecastGradients(GraphInputs):
     Graphs contain only forward and backward. The caller checks gradients and
     applies AdamW once per original batch with its current learning rate.
     """
+    component_names = LOSS_COMPONENTS
+
     def __init__(self, model, teacher, args):
         self.model, self.teacher, self.args = model, teacher, args
         self.graphs = {}
@@ -179,15 +187,19 @@ class ForecastGradients(GraphInputs):
 
     def backward(self, inputs, logs, valid, *anchors):
         forecast = predict(self.model, self.teacher, inputs, self.args)
+        loss = self.objective(forecast, logs, valid, anchors)
+        loss.backward()
+        # Release AccumulateGrad nodes before recording on a different stream.
+        return loss.detach()
+
+    def objective(self, forecast, logs, valid, anchors):
         if getattr(self.args, "component_logging", False):
             loss, components = forecast_objective(self.teacher, forecast, logs, valid, self.args.loss_weights,
                                                    anchors, return_components=True)
             self.components = components.detach()
         else:
             loss = batch_objective(self.teacher, forecast, logs, valid, self.args, anchors)
-        loss.backward()
-        # Release AccumulateGrad nodes before recording on a different stream.
-        return loss.detach()
+        return loss
 
     def bucket(self, n):
         unit = self.args.graph_tail_bucket
@@ -214,7 +226,7 @@ class ForecastGradients(GraphInputs):
             self.graphs[bucket] = graph, buffers, loss, grads
             self.component_graphs[bucket] = self.components
         graph, buffers, loss, grads = self.graphs[bucket]
-        stage_graph_batch(buffers, arguments, n, (2, 4) if anchors else (2,))
+        stage_graph_batch(buffers, arguments, n)
         for parameter, grad in zip(self.model.parameters(), grads):
             parameter.grad = grad
         graph.replay()
@@ -230,15 +242,23 @@ class ForecastEvaluation(GraphInputs):
         self.graphs = {}
         self.warmed = set()
 
+    def reset(self):
+        self.stats.reset()
+
+    def result(self, count):
+        return self.stats.result()
+
+    def objective(self, out, logs, valid, anchors):
+        if self.args.loss_weights:
+            return forecast_objective(self.teacher, out, logs, valid, self.args.loss_weights, anchors,
+                                      return_original=True)
+        loss = objective(self.teacher, out, logs, valid)
+        return loss, loss
+
     def compute(self, inputs, logs, valid, raw, last, last_valid, *anchors):
         out = predict(self.model, self.teacher, inputs, self.args)
         detail = self.stats.add(out, valid, (raw, last, last_valid))
-        if self.args.loss_weights:
-            losses = forecast_objective(self.teacher, out, logs, valid, self.args.loss_weights, anchors,
-                                        return_original=True)
-        else:
-            loss = objective(self.teacher, out, logs, valid)
-            losses = loss, loss
+        losses = self.objective(out, logs, valid, anchors)
         return (*losses, detail) if getattr(self.args, "forecast_evidence", False) else losses
 
     def bucket(self, n):
@@ -260,7 +280,7 @@ class ForecastEvaluation(GraphInputs):
                 result = self.compute(*buffers)
             self.graphs[bucket] = graph, buffers, result
         graph, buffers, result = self.graphs[bucket]
-        stage_graph_batch(buffers, arguments, n, (2, 5, 7) if anchors else (2, 5))
+        stage_graph_batch(buffers, arguments, n)
         graph.replay()
         return result
 
@@ -273,7 +293,7 @@ def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None,
     if evidence_scope and getattr(args, "forecast_evidence", False):
         from .evidence import Evidence
         collector = Evidence(units, "cuda")
-    evaluation.stats.reset()
+    evaluation.reset()
     count = 0
     total_loss = torch.zeros((),device="cuda",dtype=torch.float64)
     reference_loss = torch.zeros_like(total_loss)
@@ -293,7 +313,7 @@ def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None,
                 collector.start()
             for ids in torch.arange(len(source.origins), device="cuda").split(args.batch_size):
                 inputs, logs, valid, evidence = device.batch(ids, metrics=True, window_buffer=evaluation.window_buffer(len(ids)))
-                anchors = device.forecast_anchors(ids) if args.loss_weights and args.loss_weights.uses_anchor else ()
+                anchors = loss_context(device, ids, args)
                 evaluated = evaluation(inputs, logs, valid, evidence, anchors)
                 loss, original = evaluated[:2]
                 if collector is not None:
@@ -315,7 +335,7 @@ def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None,
         batches.close()
     if count == 0:
         raise ValueError("Validation has no eligible targets")
-    result = evaluation.stats.result()
+    result = evaluation.result(count)
     if result["nonfinite"]:
         raise FloatingPointError("Nonfinite forecast during validation")
     if collector is not None:
@@ -383,7 +403,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
     if fixed_rate is not None:
         for group in optimizer.param_groups:
             group["lr"] = fixed_rate
-    log_totals = (torch.zeros(1+len(LOSS_COMPONENTS), device="cuda")
+    log_totals = (torch.zeros(1+len(gradients.component_names), device="cuda")
                   if getattr(args, "component_logging", False) else None)
     log_count = 0
     starting_count = prior_count = count
@@ -440,7 +460,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     for group in optimizer.param_groups:
                         group["lr"] = rate
                 optimizer.zero_grad(set_to_none=True)
-                anchors = device.forecast_anchors(ids) if args.loss_weights and args.loss_weights.uses_anchor else ()
+                anchors = loss_context(device, ids, args)
                 loss = gradients(inputs, logs, valid, *anchors)
                 norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
                 if not bool(torch.isfinite(loss)&torch.isfinite(norm)):
@@ -471,7 +491,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     if log_totals is not None:
                         mean, *components = (log_totals / log_count).tolist()
                         metrics.update({"train/loss": mean, "train/batch_loss": float(loss),
-                                        **{f"train/loss_{key}": value for key, value in zip(LOSS_COMPONENTS, components)}})
+                                        **{f"train/loss_{key}": value for key, value in zip(gradients.component_names, components)}})
                         log_totals.zero_()
                         log_count = 0
                     metrics.update({"train/pass": pass_index+1, "train/pass_fraction": candidates/pass_total,

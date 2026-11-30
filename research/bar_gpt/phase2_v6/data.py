@@ -3,6 +3,7 @@ import numpy as np
 import torch
 
 from ..phase2_v5.data import DeviceSession, packed_pools
+from .consistency import interval_matches
 
 
 class BarSession(DeviceSession):
@@ -49,3 +50,13 @@ class BarSession(DeviceSession):
 
     def batch(self, indices, *, metrics=False, window_buffer=None):
         return self.targets_for(indices, (self.bank, self.rows[indices]), metrics)
+
+
+class ConsistencySession(BarSession):
+    """Cache two exact-interval bits per origin alongside the frozen bar bank."""
+    def __init__(self, session, teacher, token_batch, device, **options):
+        super().__init__(session, teacher, token_batch, device, **options)
+        self.matched = torch.from_numpy(interval_matches(session.pools, session.targets)).to(device, non_blocking=True)
+
+    def consistency_mask(self, indices):
+        return self.matched[indices]

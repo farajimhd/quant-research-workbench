@@ -3,6 +3,7 @@ import torch
 from torch import nn
 from ..phase2_v5.model import Forecast, Residual, SLOTS
 from ..phase2_v5.run_train import ForecastEvaluation, ForecastGradients
+from . import consistency
 
 
 class Head(nn.Module):
@@ -83,3 +84,36 @@ class CachedEvaluation(ForecastEvaluation):
 
     def __call__(self, inputs, logs, valid, evidence, anchors):
         return super().__call__(self.forecaster.summaries(inputs), logs, valid, evidence, anchors)
+
+
+class ConsistencyGradients(CachedGradients):
+    component_names = CachedGradients.component_names + ("cross_timeframe",)
+
+    def objective(self, forecast, logs, valid, anchors):
+        *base_anchors, matched = anchors
+        total = super().objective(forecast, logs, valid, base_anchors)
+        extra = self.args.consistency_weight * consistency.loss(
+            consistency.sums(forecast["logs"], logs, valid, matched))
+        if self.components is not None:
+            self.components = torch.cat((self.components, extra.detach().reshape(1)))
+        return total + extra
+
+
+class ConsistencyEvaluation(CachedEvaluation):
+    def __init__(self, model, teacher, args):
+        super().__init__(model, teacher, args)
+        self.totals = torch.zeros((len(consistency.PAIRS), 5), device="cuda", dtype=torch.float64)
+
+    def reset(self):
+        super().reset()
+        self.totals.zero_()
+
+    def result(self, count):
+        return {**super().result(count), **consistency.metrics(self.totals.cpu(), count)}
+
+    def objective(self, out, logs, valid, anchors):
+        *base_anchors, matched = anchors
+        total, original = super().objective(out, logs, valid, base_anchors)
+        totals = consistency.sums(out["logs"], logs, valid, matched, diagnostics=True)
+        self.totals.add_(totals)
+        return total + self.args.consistency_weight * consistency.loss(totals), original

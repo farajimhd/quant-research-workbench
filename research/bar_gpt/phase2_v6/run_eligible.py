@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import random
+from shutil import copyfile
 from statistics import median, pstdev
 
 import numpy as np
@@ -18,8 +19,9 @@ import torch
 from ..phase2_v5 import run_train as v5
 from ..v5.checkpoint_transition_v1 import state_hash
 from .eligible_data import load_eligible_release
-from .model import BarForecast, CachedEvaluation, CachedGradients
-from .data import BarSession
+from .model import (BarForecast, CachedEvaluation, CachedGradients, ConsistencyEvaluation,
+                    ConsistencyGradients)
+from .data import BarSession, ConsistencySession
 from .mixed_data import MixedRelease
 from .run_train import LAPTOP_RUNTIME, read
 
@@ -40,7 +42,7 @@ def parent_state(root):
         raise ValueError("Expected the existing V6 forecast architecture and loss")
     state = v5.load_checkpoint(checkpoint, model)
     origin = dict(path=str(checkpoint), sha256=v5.file_hash(checkpoint), step=state["step"])
-    return config, state["model"], origin
+    return config, state, origin
 
 
 def subset(units):
@@ -135,23 +137,55 @@ def mixed_benchmark(args, units, teacher, model, optimizer, saved, sample, choic
     v5.write_json(args.output/"mixed-profile.json", dict(runs=rows, complete=True))
 
 
-def initial_reviews(args, units, sample, teacher, model, reporter):
-    engine = CachedEvaluation(model, teacher, args)
+def profile_consistency(args, training, units, teacher, model, optimizer, saved):
+    """Replay the same committed cursor and optimizer in all profile arms."""
+    active = training.order_for_pass(saved["pass_index"])
+    weight = args.consistency_weight
+    rows = []
+    args.forecast_evidence = False
+    for candidate in (False, True, False):
+        args.consistency_weight = weight if candidate else 0
+        torch.cuda.reset_peak_memory_stats()
+        result = v5.train_pass(
+            args, active, teacher, model, optimizer, saved["contract"], saved=saved,
+            session_type=ConsistencySession if candidate else BarSession,
+            gradients_type=ConsistencyGradients if candidate else CachedGradients)
+        signature = state_hash(dict(model=model.state_dict(), optimizer=optimizer.state_dict()))
+        args.consistency_weight = weight
+        engine = ConsistencyEvaluation(model, teacher, args)
+        report = v5.evaluate(units, model, teacher, args, args.eval_sessions,
+                             evaluation=engine, session_type=ConsistencySession)
+        if report is None:
+            raise InterruptedError("Consistency profile evaluation stopped")
+        row = dict(candidate=candidate, state_sha256=signature, training=result, evaluation=report)
+        rows.append(row)
+        v5.write_json(args.output/"consistency-profile.json", dict(runs=rows, complete=False))
+        del engine
+        gc.collect()
+        torch.cuda.empty_cache()
+    if (rows[0]["state_sha256"] != rows[-1]["state_sha256"]
+            or len({(row["training"]["updates"], row["training"]["interval_origins"]) for row in rows}) != 1):
+        raise ValueError("Consistency profile changed traversal or failed baseline reproducibility")
+    v5.write_json(args.output/"consistency-profile.json", dict(runs=rows, complete=True))
+
+
+def initial_reviews(args, units, sample, teacher, model, reporter, step, session_type, evaluation_type):
+    engine = evaluation_type(model, teacher, args)
     for scope, data, split, limit, file in (
         ("development", units, 1, args.eval_sessions, "development-latest.json"),
         ("training", sample, 0, 0, "training-sample-latest.json"),
     ):
         reporter.update(stage=f"{scope} baseline evaluation")
-        report = v5.evaluate(data, model, teacher, args, limit, reporter, engine, session_type=BarSession,
-                             split=split, evidence_scope=scope, evidence_step=0)
+        report = v5.evaluate(data, model, teacher, args, limit, reporter, engine, session_type=session_type,
+                             split=split, evidence_scope=scope, evidence_step=step)
         if report is None:
             return False
         if scope == "training":
             report["full_split"] = False
             report["sample"] = "fixed evaluation on up to 128 seeded eligible training sessions"
-        v5.write_json(args.output/file, dict(step=0, **report))
-        reporter.log(v5.report_metrics(report, ("training_sample" if scope=="training" else scope) + "/"), 0)
-        reporter.update(latest_evaluation={"scope":scope, "step":0, "loss":report["loss"]})
+        v5.write_json(args.output/file, dict(step=step, **report))
+        reporter.log(v5.report_metrics(report, ("training_sample" if scope=="training" else scope) + "/"), step)
+        reporter.update(latest_evaluation={"scope":scope, "step":step, "loss":report["loss"]})
     return True
 
 
@@ -170,30 +204,40 @@ def main():
     cli.add_argument("--ticker-symbols", type=Path)
     cli.add_argument("--mixed-sessions", type=int, default=1, choices=(1,4,8))
     cli.add_argument("--compare-mixed", nargs="+", metavar="MIX:WORKERS:LANES")
+    cli.add_argument("--consistency-weight", type=float, help="Fork a stopped eligible run with aligned OHLC supervision")
     opt = cli.parse_args()
     if (opt.resume and opt.profile_sessions or not opt.resume and not opt.eligibility
             or not 1 <= opt.workers <= 32 or not 1 <= opt.session_lanes <= 4
             or not 0 <= opt.profile_sessions <= 8192 or opt.compare_mixed and not opt.profile_sessions):
         cli.error("Invalid resume, eligibility or bounded loader settings")
     output = opt.output.resolve()
+    fork = opt.consistency_weight is not None
+    if fork and (opt.resume or opt.compare_mixed or not math.isfinite(opt.consistency_weight)
+                 or opt.consistency_weight <= 0 or (output/"manifest.json").exists()
+                 or (output/"checkpoint_last.pt").exists()):
+        cli.error("Consistency requires a positive weight, a stopped parent and a new output directory")
     if opt.resume:
         config = read(output/"manifest.json")
         origin = config["warm_start"]
-        model_weights = None
+        parent = None
     else:
-        config, model_weights, origin = parent_state(opt.parent.resolve())
+        config, parent, origin = parent_state(opt.parent.resolve())
     previous = config["execution_model"]
     args = argparse.Namespace(**config["arguments"])
     for key in ("teacher", "calibration", "unique_release"):
         setattr(args,key,Path(getattr(args,key)).resolve())
     args.eligibility = Path(args.eligibility if opt.resume else opt.eligibility).resolve()
     args.loss_weights = v5.LossWeights(**previous["loss_weights"])
+    consistency_policy = previous.get("cross_timeframe") if opt.resume else None
+    if fork:
+        consistency_policy = dict(version="aligned-trade-ohlc-v1", weight=opt.consistency_weight)
+    args.consistency_weight = consistency_policy["weight"] if consistency_policy else 0.
     args.source_revision, args.output = opt.source_revision, output
     args.resume = output/"checkpoint_last.pt" if opt.resume else None
     args.passes, args.learning_rate, args.pass_cosine_floor = PASSES, PEAK, FLOOR
     args.component_logging, args.fine_move_diagnostics, args.forecast_evidence = True, 2, True
     args.profile_sessions = opt.profile_sessions
-    if not opt.resume:
+    if not opt.resume and not fork:
         args.workers, args.session_lanes = opt.workers, opt.session_lanes
         args.mixed_sessions = opt.mixed_sessions
     mix = getattr(args,"mixed_sessions",1)
@@ -225,21 +269,29 @@ def main():
                             candidates_per_pass=args.pass_origins_total)
             contract = dict(previous, version=VERSION, source=previous["source"] if opt.resume else opt.source_revision,
                             data=data, schedule=schedule, warm_start=origin)
+            if consistency_policy:
+                contract["cross_timeframe"] = consistency_policy
             if mix>1:
                 contract["optimizer_batches"] = dict(policy="mixed-sessions-v1", sessions=mix, locality=args.locality)
             training = MixedRelease(units,mix,args.batch_size) if mix>1 else units
             model = BarForecast(v5.Forecast()).cuda()
             optimizer = torch.optim.AdamW(model.parameters(), lr=PEAK, fused=True)
             checkpoint = output/"checkpoint_last.pt"
-            if opt.resume:
-                saved = v5.load_checkpoint(checkpoint, contract)
+            if opt.resume or fork:
+                if fork:
+                    if any(v5.digest(contract[key]) != v5.digest(previous[key])
+                           for key in ("data", "schedule", "optimizer_batches", "loss_weights")):
+                        raise ValueError("Consistency fork changed the parent traversal or base objective")
+                    saved = dict(parent, contract=contract, best=float("inf"))
+                else:
+                    saved = v5.load_checkpoint(checkpoint, contract)
                 if saved["pass_index"] >= PASSES:
                     raise ValueError("The run has completed all requested passes")
                 active = training.order_for_pass(saved["pass_index"])
                 if v5.candidate_prefix(active,*saved["cursor"]) != saved["schedule_candidates"]:
                     raise ValueError("Resume cursor differs from the eligible population")
             else:
-                model.load_state_dict(model_weights)
+                model.load_state_dict(parent["model"])
                 saved = train_state(model, optimizer, contract)
                 if args.profile_sessions:
                     # state_dict tensors alias parameters until copied off device.
@@ -248,6 +300,9 @@ def main():
                     v5.save_checkpoint(checkpoint,saved)
             sample = subset(units)
             if args.profile_sessions:
+                if fork:
+                    profile_consistency(args, training, units, teacher, model, optimizer, saved)
+                    return
                 if opt.compare_mixed:
                     choices = [tuple(map(int, choice.split(":"))) for choice in opt.compare_mixed]
                     if any(m not in (1,4,8) or not 1<=w<=32 or not 1<=l<=4 for m,w,l in choices):
@@ -259,24 +314,37 @@ def main():
                     raise ValueError("Invalid benchmark workers or lanes")
                 benchmark(args, units, teacher, model, optimizer, saved, sample, choices)
                 return
+            if fork:
+                # The completed census depends on the unchanged data and can
+                # be reused. Evaluation and model quality have a new identity.
+                for name in ("training-target-distribution-v2.json", "ticker-symbols.json"):
+                    path = opt.parent.resolve()/name
+                    if path.is_file():
+                        copyfile(path, output/name)
+                v5.save_checkpoint(checkpoint, saved)
             if opt.ticker_symbols:
                 from ..phase2_v5.evidence import read_symbols
                 v5.write_json(output/"ticker-symbols.json", read_symbols(opt.ticker_symbols))
             report_config = dict(model=contract, execution_model=contract, execution_source=args.source_revision,
                                  arguments=vars(args), warm_start=origin, reporting="local", wandb_upload_files=False,
-                                 execution_host="ROG835", panel_title="Phase 2 V6 · eligible origins",
+                                 execution_host="ROG835", panel_title=("Phase 2 V6 · cross-timeframe"
+                                     if consistency_policy else "Phase 2 V6 · eligible origins"),
                                  training_sample_hash=v5.digest(sample.rows["path"].to_list()))
             v5.write_json(output/"manifest.json", json.loads(json.dumps(report_config, default=str)))
             reporter = v5.Reporter(output, report_config, mode="disabled", project="disabled", upload_files=False)
+            session_type = ConsistencySession if consistency_policy else BarSession
+            gradients_type = ConsistencyGradients if consistency_policy else CachedGradients
+            evaluation_type = ConsistencyEvaluation if consistency_policy else CachedEvaluation
             try:
                 reporter.update(epoch=saved["pass_index"]+1, epochs=PASSES, step=saved["step"], done=saved["windows"],
                                 learning_rate=v5.cosine_by_pass(PEAK,FLOOR,saved["pass_index"],PASSES),
                                 pass_origins_done=saved["schedule_candidates"], pass_origins_total=args.pass_origins_total)
                 status = "stopped"
-                if saved["step"] or initial_reviews(args, units, sample, teacher, model, reporter):
+                if opt.resume and saved["step"] or initial_reviews(
+                        args, units, sample, teacher, model, reporter, saved["step"], session_type, evaluation_type):
                     status = v5.train(args, training, teacher, model, optimizer, contract, reporter, saved,
-                                      session_type=BarSession, gradients_type=CachedGradients,
-                                      evaluation_type=CachedEvaluation, training_sample=sample)
+                                      session_type=session_type, gradients_type=gradients_type,
+                                      evaluation_type=evaluation_type, training_sample=sample)
             except BaseException as error:
                 reporter.finish("failed", repr(error))
                 raise
