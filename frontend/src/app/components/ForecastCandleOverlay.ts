@@ -15,28 +15,33 @@ export function hasInconsistentRange({open,high,low,close}: ForecastOHLC) {
 }
 
 type Attachment = Parameters<NonNullable<ISeriesPrimitive<Time>["attached"]>>[0];
+export type ForecastCandleColors = Record<"up" | "down" | "neutral", {fill: string; border: string; wick: string}>;
 
 export class ForecastCandleOverlay implements ISeriesPrimitive<Time> {
   private attachment: Attachment | null = null;
   private candles: readonly ForecastOHLC[] = [];
-  private color = "";
+  private colors: ForecastCandleColors | null = null;
 
   private readonly renderer: IPrimitivePaneRenderer = {
     draw: target => {
-      if (!this.attachment) return;
+      if (!this.attachment || !this.colors) return;
       const {chart,series} = this.attachment;
+      const colors = this.colors;
       const scale = chart.timeScale();
       target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
         const width = Math.max(2, Math.min(14, scale.options().barSpacing * 0.55));
         const y = (value: number | null) => value===null ? null : series.priceToCoordinate(value);
         ctx.save();
-        ctx.strokeStyle = ctx.fillStyle = this.color;
         for (const candle of this.candles) {
           const x = scale.timeToCoordinate(candle.time as Time);
           if (x===null || x < -width || x > mediaSize.width+width) continue;
           const open = y(candle.open), high = y(candle.high), low = y(candle.low), close = y(candle.close);
           const inconsistent = hasInconsistentRange(candle);
+          const direction = candle.open===null || candle.close===null || candle.open===candle.close
+            ? "neutral" : candle.close>candle.open ? "up" : "down";
+          const color = colors[direction];
           if (high!==null || low!==null) {
+            ctx.strokeStyle = color.wick;
             ctx.setLineDash(inconsistent ? [2,2] : []);
             ctx.beginPath();
             if (high!==null && low!==null) {
@@ -58,11 +63,12 @@ export class ForecastCandleOverlay implements ISeriesPrimitive<Time> {
           if (open!==null && close!==null) {
             const top = Math.min(open,close);
             const height = Math.max(1,Math.abs(open-close));
-            ctx.globalAlpha = .30;
+            ctx.fillStyle = color.fill;
             ctx.fillRect(x-width/2,top,width,height);
-            ctx.globalAlpha = 1;
+            ctx.strokeStyle = color.border;
             ctx.strokeRect(x-width/2,top,width,height);
           } else if (close!==null) {
+            ctx.fillStyle = color.border;
             ctx.beginPath();
             ctx.arc(x,close,2,0,2*Math.PI);
             ctx.fill();
@@ -87,10 +93,9 @@ export class ForecastCandleOverlay implements ISeriesPrimitive<Time> {
     return this.views;
   }
 
-  setData(candles: readonly ForecastOHLC[], color: string) {
-    if (this.candles===candles && this.color===color) return;
+  setData(candles: readonly ForecastOHLC[], colors: ForecastCandleColors) {
     this.candles = candles;
-    this.color = color;
+    this.colors = colors;
     this.attachment?.requestUpdate();
   }
 

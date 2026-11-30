@@ -697,7 +697,7 @@ export type ChartPayload = {
   timeframe?: string;
   candles: Candle[];
   forecast_candles?: Candle[];
-  forecast_ohlc?: { candles: readonly ForecastOHLC[]; color: string };
+  forecast_ohlc?: readonly ForecastOHLC[];
   unplotted_candle_times?: readonly number[];
   volume: Array<{ time: number; value: number; color: string }>;
   overlay_series: ChartSeries[];
@@ -1842,7 +1842,16 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       forecastOverlayRef.current = new ForecastCandleOverlay();
       series.attachPrimitive(forecastOverlayRef.current);
     }
-    forecastOverlayRef.current.setData(forecast.candles,resolveChartColor(forecast.color));
+    const forecastColors = (direction: "up" | "down") => ({
+      fill:resolveChartColor(`var(--chart-forecast-${direction}-fill)`),
+      border:resolveChartColor(`var(--chart-forecast-${direction}-border)`),
+      wick:resolveChartColor(`var(--chart-forecast-${direction}-wick)`),
+    });
+    const neutral = resolveChartColor("var(--muted-foreground)");
+    forecastOverlayRef.current.setData(forecast, {
+      up:forecastColors("up"), down:forecastColors("down"),
+      neutral:{fill:colorWithOpacity(neutral,.26), border:neutral, wick:neutral},
+    });
   }, [payload?.forecast_ohlc, payload?.timeframe, themeSignature, timeframe]);
 
   useEffect(() => {

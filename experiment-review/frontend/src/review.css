@@ -77,8 +77,16 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
 .review-origin .chart-reference-line { border-left-color:var(--muted-foreground); }
 .review-origin .chart-reference-line span { color:var(--foreground); background:var(--card); }
 .review-forecast-candle-key {
-  width:.65em; height:.95em; border:1px solid var(--metric-accent-4);
-  background:color-mix(in oklab, var(--metric-accent-4) 30%, transparent);
+  display:inline-flex; align-items:center; gap:2px;
+}
+.review-forecast-candle-key::before, .review-forecast-candle-key::after {
+  content:""; width:.44em; height:.9em; border:1px solid;
+}
+.review-forecast-candle-key::before {
+  border-color:var(--chart-forecast-up-border); background:var(--chart-forecast-up-fill);
+}
+.review-forecast-candle-key::after {
+  border-color:var(--chart-forecast-down-border); background:var(--chart-forecast-down-fill);
 }
 .review-heatmap td { padding:2px; }
 .review-heatmap button { font:inherit; color:inherit; width:100%; text-align:right; padding:2px 5px; border:1px solid transparent; background:transparent; border-radius:4px; cursor:pointer; }

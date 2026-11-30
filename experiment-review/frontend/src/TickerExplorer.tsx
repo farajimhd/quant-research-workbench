@@ -142,11 +142,23 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const [picked, setPicked] = useState("");
   const [series, setSeries] = useState({ forecast:true, errors:true });
   const [matchBucket, setMatchBucket] = useState(true);
+  const [savedSelection, setSavedSelection] = useState<{ key: string; samples: Detail }>();
   const report = reports.find(candidate=>candidate.scope===scope);
+  const evaluationKey = `${base}:${scope}:${sampleHorizon}`;
   const args = new URLSearchParams({ scope, step:String(report?.step ?? ""), horizon:sampleHorizon });
-  const source = useRead<Detail>(report?.step!=null ? base+"/forecasts?"+args : null, 6000,
-    `${base}:${scope}:${sampleHorizon}`);
-  const samples = source.data;
+  const source = useRead<Detail>(report?.step!=null ? base+"/forecasts?"+args : null, 6000, evaluationKey);
+  const selectedSamples = savedSelection?.key===evaluationKey ? savedSelection.samples : undefined;
+  const latestSamples = source.data;
+  const samples = selectedSamples ?? latestSamples;
+  const hasNewEvaluation = latestSamples?.available && latestSamples.step!=null
+    && selectedSamples?.step!=null && latestSamples.step>selectedSamples.step;
+  useEffect(()=>{
+    // The writer rolls each scope's files. Poll for newer evaluations without
+    // replacing the forecast already loaded into the chart.
+    if (!selectedSamples && latestSamples?.available) {
+      setSavedSelection({key:evaluationKey,samples:latestSamples});
+    }
+  },[evaluationKey,latestSamples,selectedSamples]);
   const rows = useMemo(()=>(samples?.rows ?? []).filter(row=>row.path_id && row.ticker),[samples]);
   const tickers = useMemo(()=>new Map(rows.map(row=>[String(row.instrument_key ?? row.ticker),String(row.ticker)] as const)
     .sort((a,b)=>a[1].localeCompare(b[1]))),[rows]);
@@ -231,7 +243,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       [{time:row.actual.time,value:row.close_error}] : []);
     return {
       timeframe:chartTimeframe, ...observed, regions:[], markers:[],
-      forecast_ohlc:series.forecast ? {candles:forecast,color:"var(--metric-accent-4)"} : undefined,
+      forecast_ohlc:series.forecast ? forecast : undefined,
       overlay_series:[],
       oscillator_series:predictionSaved && series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",
         color:"var(--canvas-link-orange)",opacity:0.52,lineWidth:1,axisTitle:"",lastValueVisible:false,data:errors}] : [],
@@ -244,6 +256,10 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         {scopes.map(([value,label])=><option key={value} value={value}>{label}</option>)}
       </select></label>
       <span className="review-muted">Step {integer(samples?.step ?? report?.step)} · sampled at {sampleHorizon}</span>
+      {hasNewEvaluation && <button type="button" className="button secondary compact"
+        onClick={()=>setSavedSelection({key:evaluationKey,samples:latestSamples})}>
+        Load step {integer(latestSamples.step)}
+      </button>}
       <label>Ticker <select aria-label="Ticker" value={selectedInstrument} disabled={!tickers.size}
         onChange={e=>{setInstrument(e.target.value);setPicked("");setSelectedDate("");}}>
         {selectedInstrument && !tickers.has(selectedInstrument) && <option value={selectedInstrument}>{ticker ?? "Selected ticker"}</option>}
@@ -312,7 +328,8 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         reference={reference} payload={payload} loading={origins.length>0 && !block.error && !observed}
         errorMessage={block.error} baseHeight={350} initialFitMode="all_loaded" />
       </Suspense>
-      {response.error && <p className="review-empty" role="status">{response.error}</p>}
+      {response.error && <p className="review-empty" role="status">{response.error}
+        {hasNewEvaluation && ` Load step ${integer(latestSamples.step)} to open this selection.`}</p>}
       {visiblePath?.prediction_saved && <div className="review-table-scroll"><table className="review-table"><thead><tr>
         {["Horizon","Target close (ET)","Actual close $","Forecast open $","Forecast high $","Forecast low $","Forecast close $","Signed close error $"].map(label=><th key={label}>{label}</th>)}
       </tr></thead><tbody>{visiblePath.outcomes.map(row=><tr key={row.horizon}><th>{timeframe} · {row.horizon}</th>
