@@ -34,3 +34,32 @@ metrics still use their original definitions. The full-training distribution
 for the new bands is counted once during the first complete pass after
 migration and saved beside the original distribution. A stop mid-pass
 preserves committed census counts with the training cursor.
+
+## Offline origin eligibility
+
+From an immutable source snapshot, build the companion index with:
+
+```powershell
+python -B -u -m research.bar_gpt.phase2_v6.input_eligibility --release C:/TradingML/runtimes/bar_gpt/phase2-unique-release-01/certificate.json --output C:/TradingML/runtimes/bar_gpt/phase2-unique-release-01/eligibility-v1 --source-revision <commit> --workers 16
+```
+
+The index stores exactly one packed input-eligibility bit per original forecast
+origin. The latest completed bar is required in all five timeframes, and the
+minimum usable-bar counts are 64, 64, 56, 48 and 32. An observed out-of-range
+price rejects that bar from the context count, and a source-valid trade close
+is required. The script only reads context data and preserves the original
+session files and target indices. Use `--pilot N` with a separate output
+directory for a measured sample without a production seal.
+
+`progress.json` reports elapsed time, scanned sessions, accepted origins and ETA.
+A STOP marker in the index directory requests a stop at the next committed
+packet. Run the same command to resume after the marker is cleared. The finished
+certificate binds the policy, parent release, output catalog hash and totals.
+For each timeframe, `latest_N` counts rejected latest bars or missing complete
+contexts. `history_N` counts origins that have a usable latest bar but fall short
+on history. Rejection counts may overlap across timeframes.
+
+`EligibilityIndex.read` returns bits in original candidate order. A consumer
+combines these bits with the original candidate-to-example check and leaves all
+bar pools and stored target mappings in place. This is a distinct training
+population and the original V6 launcher resumes only its original population.
