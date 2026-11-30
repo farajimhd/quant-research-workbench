@@ -725,6 +725,7 @@ export type ChartOptions = {
 export type ChartPanelHandle = {
   fitFirstDay: () => void;
   fitRecent: () => void;
+  revealTimes: (start: number, end: number) => void;
   toggleFullscreen: () => void;
 };
 
@@ -1301,6 +1302,20 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     },
     fitRecent() {
       executeViewportCommand(() => centerReferenceOrLatest(priceChartRef.current, fitCandles(payload), reference, timeframe, initialFitMode, chartSettingsRef.current.hideEmptyIntervals));
+    },
+    revealTimes(start, end) {
+      const scale = priceChartRef.current?.timeScale();
+      const range = scale?.getVisibleLogicalRange();
+      if (!scale || !range) return;
+      const first = scale.timeToIndex(start as Time, true);
+      const last = scale.timeToIndex(end as Time, true);
+      if (first === null || last === null || (first >= range.from && last <= range.to)) return;
+      const width = range.to - range.from;
+      const middle = (first + Math.min(last, first + width / 2)) / 2;
+      executeViewportCommand(() => {
+        scale.setVisibleLogicalRange({ from: middle - width / 2, to: middle + width / 2 });
+        rememberViewport();
+      }, false);
     },
     toggleFullscreen() {
       setFullscreen((value) => !value);

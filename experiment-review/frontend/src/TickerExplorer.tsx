@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
-import type { ChartPayload, ChartViewport } from "../shared/chart/app/components/ChartPanel";
+import type { ChartPanelHandle, ChartPayload, ChartViewport } from "../shared/chart/app/components/ChartPanel";
 import { hasInconsistentRange } from "../shared/chart/app/components/ForecastCandleOverlay";
 import { integer, movesV2, number, pricesV2, useRead, type Detail, type Evaluation } from "./data";
 import type { Bucket } from "./Panels";
@@ -153,6 +153,8 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const [side, setSide] = useState<Side>("trade");
   const [selectedDate, setSelectedDate] = useState("");
   const [picked, setPicked] = useState("");
+  const chartRef = useRef<ChartPanelHandle>(null);
+  const pendingOrigin = useRef("");
   const [series, setSeries] = useState({ forecast:true, errors:true });
   const [matchBucket, setMatchBucket] = useState(true);
   const [savedSelection, setSavedSelection] = useState<{ key: string; samples: Detail }>();
@@ -208,8 +210,14 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
     ({current:undefined}), [blockKey]);
   const originIndex = origins.indexOf(example);
   const chooseBlock = (index: number) => {
+    pendingOrigin.current = "";
     setSelectedDate(blocks[index][0]);
     setPicked("");
+  };
+  const chooseOrigin = (id: string) => {
+    if (id===example?.path_id) return;
+    pendingOrigin.current = id;
+    setPicked(id);
   };
   // Fetch each saved origin once across timeframes. The evaluation file can
   // roll while it is open, so changing tabs must not request that file again.
@@ -244,6 +252,14 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const inputEnd = visiblePath?.input_end;
   const origin = visiblePath?.origin;
   const firstTarget = visiblePath?.outcomes.find(row=>row.actual)?.actual?.time;
+  const lastTarget = visiblePath?.outcomes.filter(row=>row.actual).at(-1)?.actual?.time;
+  useEffect(()=>{
+    // The next path can be far outside the visible slice of the loaded block.
+    // Reveal it once after explicit navigation, keeping both zoom levels.
+    if (origin==null || !example || pendingOrigin.current!==example.path_id || !chartRef.current) return;
+    pendingOrigin.current = "";
+    chartRef.current.revealTimes(origin, lastTarget ?? origin);
+  },[example,origin,lastTarget]);
   const reference = useMemo(()=>origin==null ? undefined :
     {time:origin,label:"Forecast origin",snapToCandle:false},[origin]);
   const forecast = useMemo(()=>(visiblePath?.outcomes ?? []).flatMap(row=>{
@@ -267,16 +283,16 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   return <div className="review-origin">
     <div className="review-ticker-toolbar">
       <label>Evaluation <select aria-label="Evaluation" value={scope}
-        onChange={e=>{setScope(e.target.value);setInstrument("");setPicked("");setSelectedDate("");}}>
+        onChange={e=>{pendingOrigin.current="";setScope(e.target.value);setInstrument("");setPicked("");setSelectedDate("");}}>
         {scopes.map(([value,label])=><option key={value} value={value}>{label}</option>)}
       </select></label>
       <span className="review-muted">Step {integer(samples?.step ?? report?.step)} · sampled at {sampleHorizon}</span>
       {hasNewEvaluation && <button type="button" className="button secondary compact"
-        onClick={()=>setSavedSelection({key:evaluationKey,samples:latestSamples})}>
+        onClick={()=>{pendingOrigin.current="";setSavedSelection({key:evaluationKey,samples:latestSamples});}}>
         Load step {integer(latestSamples.step)}
       </button>}
       <label>Ticker <select aria-label="Ticker" value={selectedInstrument} disabled={!tickers.size}
-        onChange={e=>{setInstrument(e.target.value);setPicked("");setSelectedDate("");}}>
+        onChange={e=>{pendingOrigin.current="";setInstrument(e.target.value);setPicked("");setSelectedDate("");}}>
         {selectedInstrument && !tickers.has(selectedInstrument) && <option value={selectedInstrument}>{ticker ?? "Selected ticker"}</option>}
         {!selectedInstrument && <option value="">No sampled tickers</option>}
         {[...tickers].map(([key,name])=><option key={key} value={key}>{name}</option>)}
@@ -289,7 +305,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       : tickers.size ? "No sampled origins for this selection. Choose another ticker or clear the price × move filter."
       : "No chart-ready samples at this horizon."}</p>}
     {bucket && <label><input type="checkbox" checked={matchBucket}
-      onChange={e=>{setMatchBucket(e.target.checked);setPicked("");}} /> Limit origins to the selected price × move bucket</label>}
+      onChange={e=>{pendingOrigin.current="";setMatchBucket(e.target.checked);setPicked("");}} /> Limit origins to the selected price × move bucket</label>}
     {blockDate && <>
       <div className="review-ticker-toolbar review-ticker-constraints">
         <span>Session candles · ET{frameBlock ? ` · ${integer(origins.length)} saved origins of ${integer(frameBlock.origin_count)} source clocks` : ""}</span>
@@ -304,7 +320,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         </> : <span className="review-muted">This evaluation saved trade forecasts only.</span>}
       </div>
       <Suspense fallback={<p className="review-empty">Loading chart tools…</p>}>
-      <ChartPanel key={`${blockKey}:${timeframe}`}
+      <ChartPanel ref={chartRef} key={`${blockKey}:${timeframe}`}
         persistedOnly toolbarVariant="compact" tickerEditable={false} fitOnReferenceChange={false}
         preserveUserViewport preservedViewport={preservedViewport} initialFocusTime={firstTarget ?? origin} oscillatorHeightScale={0.5}
         showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen={false}
@@ -328,16 +344,16 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
           </div>
           <div className="review-chart-step" role="group" aria-label="Sampled forecast origin">
             <button type="button" className="toolbar-button" aria-label="Previous origin" disabled={originIndex<=0}
-              onClick={()=>setPicked(String(origins[originIndex-1].path_id))}><ChevronLeft size={15}/></button>
+              onClick={()=>chooseOrigin(String(origins[originIndex-1].path_id))}><ChevronLeft size={15}/></button>
             <label>Saved origin <select aria-label="Sampled origin" value={String(example?.path_id ?? "")} disabled={!origins.length}
-              onChange={e=>setPicked(e.target.value)}>
+              onChange={e=>chooseOrigin(e.target.value)}>
               {!origins.length && <option value="">No saved origins</option>}
               {origins.map((row,index)=><option key={row.path_id} value={String(row.path_id)}>
                 {String(row.origin_at).slice(11,19)} · {index+1}/{origins.length}
               </option>)}
             </select></label>
             <button type="button" className="toolbar-button" aria-label="Next origin" disabled={originIndex>=origins.length-1}
-              onClick={()=>setPicked(String(origins[originIndex+1].path_id))}><ChevronRight size={15}/></button>
+              onClick={()=>chooseOrigin(String(origins[originIndex+1].path_id))}><ChevronRight size={15}/></button>
           </div>
         </div>}
         reference={reference} payload={payload} loading={origins.length>0 && !block.error && !observed}
