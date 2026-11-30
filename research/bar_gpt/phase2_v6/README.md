@@ -175,3 +175,11 @@ Only the first 1s trade-close reference changes in the midpoint arms. The
 separation arms preserve decoded OHLC values and block geometry gradients
 from that close. Reports compare native MAE to midpoint with last-close
 fallback and split exact one-second targets from later observed candles.
+
+Promote the completed combined arm into a distinct full-data run with
+`run_eligible --promote-midpoint-trial <trial-runtime> --output <new-run>
+--source-revision <commit>`. The launcher verifies the stopped parent,
+the matched comparison, and the selected checkpoint. It preserves the trial
+optimizer and cursor, the original full-data schedule, and the original run's
+STOP marker. Subsequent engineering resumes use the new run's `--resume`
+entry point.

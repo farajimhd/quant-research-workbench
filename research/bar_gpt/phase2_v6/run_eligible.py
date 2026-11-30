@@ -5,6 +5,7 @@ os.environ.update(PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", MKL_NUM_THRE
 
 import argparse
 from contextlib import closing
+from functools import partial
 import gc
 import json
 import math
@@ -22,6 +23,7 @@ from .eligible_data import load_eligible_release
 from .model import (BarForecast, CachedEvaluation, CachedGradients, ConsistencyEvaluation,
                     ConsistencyGradients)
 from .data import BarSession, ConsistencySession
+from .close_trials import CloseTrialEvaluation, CloseTrialGradients, QuoteForecast, QuoteSession
 from .mixed_data import MixedRelease
 from .run_train import LAPTOP_RUNTIME, read
 from .relative_targets import RelativeEvaluation, RelativeGradients, center_readout, output_layout
@@ -31,6 +33,8 @@ PASSES = 20
 PEAK = 1e-5
 FLOOR = 1e-6
 VERSION = "phase2-v6-eligible-local20"
+CLOSE_POLICY = dict(version="first-1s-trade-close-midpoint-v1", reference="completed-uncrossed-midpoint",
+                    fallback="last-trade-close", quote_features="gap-spread-valid", isolate_geometry=True)
 
 
 def laptop_preflight(args):
@@ -53,6 +57,45 @@ def parent_state(root):
     state = v5.load_checkpoint(checkpoint, model)
     origin = dict(path=str(checkpoint), sha256=v5.file_hash(checkpoint), step=state["step"])
     return config, state, origin
+
+
+def promote_midpoint_trial(root):
+    """Check the completed comparison and bind the winning full-state checkpoint."""
+    comparison = read(root / "comparison.json")
+    expected_arms = {"close-control", "separate-close", "midpoint", "midpoint-separate"}
+    arms = comparison["arms"]
+    if not comparison["complete"] or set(arms) != expected_arms:
+        raise ValueError("Midpoint promotion requires four completed matched arms")
+    name = min(arms, key=lambda key: arms[key]["quality"]["1s/h01/all"]["model_mae"])
+    if name != "midpoint-separate":
+        raise ValueError("The combined midpoint arm must have the lowest learned MAE")
+    arm = root / name
+    manifest = read(arm / "manifest.json")
+    trial = manifest["execution_model"]
+    if (read(arm / "progress.json")["state"] != "complete" or trial["arm"] != name
+            or trial["version"] != "phase2-v6-close-trial-v1"
+            or not trial["midpoint_h01"] or not trial["separate_trade_close"]):
+        raise ValueError("Unexpected combined trial provenance")
+    original_path = Path(comparison["parent"]["path"])
+    config, original, provenance = parent_state(original_path.parent)
+    old = config["execution_model"]
+    exact = ("data", "teacher", "schedule", "optimizer_batches", "loss_weights", "relative_targets", "cross_timeframe")
+    if (not isinstance(old.get("relative_targets"), dict) or trial["warm_start"] != provenance
+            or comparison["parent"] != provenance or any(trial[key] != old[key] for key in exact)):
+        raise ValueError("The arm is not a continuation of the stopped full run")
+    checkpoint = arm / "checkpoint_last.pt"
+    saved = v5.load_checkpoint(checkpoint, trial)
+    completed = arms[name]["training"]
+    if (saved["step"] != original["step"] + trial["matched_updates"]
+            or saved["step"] != completed["updates"] or saved["pass_index"] != original["pass_index"]
+            or list(saved["cursor"]) != completed["cursor"]
+            or saved["schedule_candidates"] != completed["schedule_candidates"]
+            or saved["windows"] != original["windows"] + completed["interval_origins"]):
+        raise ValueError("Promoted checkpoint does not match the trial traversal")
+    origin = dict(path=str(checkpoint), sha256=v5.file_hash(checkpoint), step=saved["step"],
+                  previous_full_run=provenance, comparison_path=str(root / "comparison.json"),
+                  comparison_sha256=v5.file_hash(root / "comparison.json"))
+    return config, saved, origin, original_path.parent
 
 
 def subset(units):
@@ -207,6 +250,8 @@ def main():
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--parent", type=Path)
     mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--promote-midpoint-trial", type=Path,
+                      help="Resume the winning combined trial as a distinct full-data run")
     cli.add_argument("--eligibility", type=Path)
     cli.add_argument("--workers", type=int, default=8)
     cli.add_argument("--session-lanes", type=int, default=2)
@@ -219,12 +264,16 @@ def main():
     cli.add_argument("--relative-targets", action="store_true",
                      help="Start a fresh 20-pass raw price ratio and activity coordinate ratio run")
     opt = cli.parse_args()
-    if (opt.resume and opt.profile_sessions or not opt.resume and not opt.eligibility
+    promote = opt.promote_midpoint_trial is not None
+    if ((opt.resume or promote) and opt.profile_sessions
+            or not (opt.resume or promote) and not opt.eligibility
             or not 1 <= opt.workers <= 32 or not 1 <= opt.session_lanes <= 4
             or not 0 <= opt.profile_sessions <= 8192 or opt.compare_mixed and not opt.profile_sessions):
         cli.error("Invalid resume, eligibility or bounded loader settings")
     output = opt.output.resolve()
     fork = opt.consistency_weight is not None
+    if promote and (fork or opt.relative_targets or opt.eligibility or output.exists()):
+        cli.error("Midpoint promotion inherits eligibility and requires a new output directory")
     if opt.relative_targets and (opt.resume or fork or opt.compare_mixed):
         cli.error("Relative targets require a stopped parent and a fresh optimizer and cursor")
     if fork and (opt.resume or opt.compare_mixed or not math.isfinite(opt.consistency_weight)
@@ -235,21 +284,26 @@ def main():
         config = read(output/"manifest.json")
         origin = config["warm_start"]
         parent = None
+    elif promote:
+        config, parent, origin, records = promote_midpoint_trial(opt.promote_midpoint_trial.resolve())
     else:
         config, parent, origin = parent_state(opt.parent.resolve())
     previous = config["execution_model"]
-    relative_policy = previous.get("relative_targets") if opt.resume else None
+    relative_policy = previous.get("relative_targets") if opt.resume or promote else None
+    close_policy = CLOSE_POLICY if promote else previous.get("trade_close_policy")
+    if close_policy and (close_policy != CLOSE_POLICY or not relative_policy):
+        cli.error("Unsupported trade-close policy")
     if opt.relative_targets:
         if "cross_timeframe" not in previous or not previous.get("optimizer_batches"):
             cli.error("Relative targets require a cross-timeframe V6 parent with mixed sessions")
         relative_policy = dict(version="last-completed-by-timeframe-v1", price="raw-ratio",
                                activity="coord-ratio", shape="absolute")
-    if not opt.resume and previous.get("relative_targets"):
+    if not (opt.resume or promote) and previous.get("relative_targets"):
         cli.error("Resume a relative-target checkpoint with --resume")
     args = argparse.Namespace(**config["arguments"])
     for key in ("teacher", "calibration", "unique_release"):
         setattr(args,key,Path(getattr(args,key)).resolve())
-    args.eligibility = Path(args.eligibility if opt.resume else opt.eligibility).resolve()
+    args.eligibility = Path(args.eligibility if opt.resume or promote else opt.eligibility).resolve()
     args.loss_weights = v5.LossWeights(**previous["loss_weights"])
     consistency_policy = previous.get("cross_timeframe") if opt.resume or relative_policy else None
     if fork:
@@ -262,10 +316,12 @@ def main():
         if not consistency_policy or not args.loss_weights.uses_anchor:
             cli.error("Relative targets require the prior anchor and consistency objectives")
         args.relative_modes = output_layout(relative_policy["price"], relative_policy["activity"], relative_policy["shape"])
-        args.learning_rate, args.pass_cosine_floor = 1e-6, 1e-5
+        args.learning_rate = previous["schedule"]["start"] if opt.resume or promote else 1e-6
+        args.pass_cosine_floor = previous["schedule"]["end"] if opt.resume or promote else 1e-5
+    args.midpoint_h01 = args.separate_trade_close = bool(close_policy)
     args.component_logging, args.fine_move_diagnostics, args.forecast_evidence = True, 2, True
     args.profile_sessions = opt.profile_sessions
-    if not opt.resume and not fork:
+    if not (opt.resume or fork or promote):
         args.workers, args.session_lanes = opt.workers, opt.session_lanes
         if not relative_policy:
             args.mixed_sessions = opt.mixed_sessions
@@ -300,14 +356,16 @@ def main():
                 contract["relative_targets"] = relative_policy
                 if data["hash"] != previous["data"]["hash"]:
                     raise ValueError("Relative targets must reuse the parent's certified eligible data")
+            if close_policy:
+                contract["trade_close_policy"] = close_policy
             if mix>1:
                 contract["optimizer_batches"] = dict(policy="mixed-sessions-v1", sessions=mix, locality=args.locality)
             training = MixedRelease(units,mix,args.batch_size) if mix>1 else units
-            model = BarForecast(v5.Forecast()).cuda()
+            model = (QuoteForecast if close_policy else BarForecast)(v5.Forecast()).cuda()
             optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, fused=True)
             checkpoint = output/"checkpoint_last.pt"
-            if opt.resume or fork:
-                if fork:
+            if opt.resume or fork or promote:
+                if fork or promote:
                     if any(v5.digest(contract[key]) != v5.digest(previous[key])
                            for key in ("data", "schedule", "optimizer_batches", "loss_weights")):
                         raise ValueError("Consistency fork changed the parent traversal or base objective")
@@ -332,16 +390,19 @@ def main():
                     saved["model"] = {key:value.detach().cpu().clone() for key,value in saved["model"].items()}
                 else:
                     v5.save_checkpoint(checkpoint,saved)
-            if fork or opt.relative_targets:
+            if fork or opt.relative_targets or promote:
                 # Preserve the completed census of the same eligible population.
                 for name in ("training-target-distribution-v2.json", "ticker-symbols.json"):
-                    path = opt.parent.resolve()/name
+                    path = (records if promote else opt.parent.resolve())/name
                     if path.is_file():
                         copyfile(path, output/name)
             sample = subset(units)
             session_type = ConsistencySession if consistency_policy else BarSession
             gradients_type = RelativeGradients if relative_policy else ConsistencyGradients if consistency_policy else CachedGradients
             evaluation_type = RelativeEvaluation if relative_policy else ConsistencyEvaluation if consistency_policy else CachedEvaluation
+            if close_policy:
+                session_type = partial(QuoteSession, midpoint=True)
+                gradients_type, evaluation_type = CloseTrialGradients, CloseTrialEvaluation
             if args.profile_sessions:
                 if fork:
                     profile_consistency(args, training, units, teacher, model, optimizer, saved)
@@ -359,14 +420,15 @@ def main():
                           training=training if relative_policy else None, session_type=session_type,
                           gradients_type=gradients_type, evaluation_type=evaluation_type)
                 return
-            if fork:
+            if fork or promote:
                 v5.save_checkpoint(checkpoint, saved)
             if opt.ticker_symbols:
                 from ..phase2_v5.evidence import read_symbols
                 v5.write_json(output/"ticker-symbols.json", read_symbols(opt.ticker_symbols))
             report_config = dict(model=contract, execution_model=contract, execution_source=args.source_revision,
                                  arguments=vars(args), warm_start=origin, reporting="local", wandb_upload_files=False,
-                                 execution_host="ROG835", panel_title=("Phase 2 V6 · anchored ratios" if relative_policy else "Phase 2 V6 · cross-timeframe"
+                                 execution_host="ROG835", panel_title=("Phase 2 V6 · midpoint and separate close" if close_policy else
+                                     "Phase 2 V6 · anchored ratios" if relative_policy else "Phase 2 V6 · cross-timeframe"
                                      if consistency_policy else "Phase 2 V6 · eligible origins"),
                                  training_sample_hash=v5.digest(sample.rows["path"].to_list()))
             v5.write_json(output/"manifest.json", json.loads(json.dumps(report_config, default=str)))

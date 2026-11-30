@@ -89,11 +89,12 @@ class CloseTrialEvaluation(RelativeEvaluation):
 
     def compute(self, inputs, logs, valid, raw, last, last_valid, *anchors):
         out = self.forecast(inputs, anchors)
-        self.stats.add(out, valid, (raw, last, last_valid))
+        detail = self.stats.add(out, valid, (raw, last, last_valid))
         self.close_totals.add_(close_totals(out["logs"][:, 0, 3].double().exp(), raw[:, 0, 3],
                                           last[:, 0, 0], valid[:, 0, 3] & last_valid[:, 0, 0],
                                           anchors[2]))
-        return self.objective(out, logs, valid, (*anchors[:2], anchors[-1]))
+        losses = self.objective(out, logs, valid, (*anchors[:2], anchors[-1]))
+        return (*losses, detail) if getattr(self.args, "forecast_evidence", False) else losses
 
     def result(self, count):
         report = super().result(count)
