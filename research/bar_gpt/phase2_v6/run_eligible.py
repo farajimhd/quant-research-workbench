@@ -283,6 +283,9 @@ def main():
                            for key in ("data", "schedule", "optimizer_batches", "loss_weights")):
                         raise ValueError("Consistency fork changed the parent traversal or base objective")
                     saved = dict(parent, contract=contract, best=float("inf"))
+                    # Initial reviews run before train_pass restores the full
+                    # optimizer and cursor, so load the forecast weights now.
+                    model.load_state_dict(saved["model"])
                 else:
                     saved = v5.load_checkpoint(checkpoint, contract)
                 if saved["pass_index"] >= PASSES:
