@@ -9,6 +9,7 @@ const DOLLAR_BANDS = ["<−5","−5 to −1","−1 to −.25","−.25 to −.05"
   "0 to +.01","+.01 to +.05","+.05 to +.25","+.25 to +1","+1 to +5",">+5"];
 const DIRECTION_CLASSES = 3; // The forecast reducer compares down, flat, and up.
 const RAW_PRICE_MAE = /^raw_mae\/[^/]+\/(?:trade|bid|ask)_(?:open|high|low|close)$/;
+const FORECAST_FRAMES = ["1s", "10s", "1m", "1h", "daily"];
 
 function scoreColor(score: number | undefined, reference: number) {
   if (score === undefined || Math.abs(score-reference) < 1e-9) return "";
@@ -70,13 +71,47 @@ export function Curves({ base, theme, select }: { base: string; theme: string; s
   ], [key, selected.data, dev.data, val.data]);
   return <div className="review-curve">
     <div className="review-panel-controls"><label>Metric <select aria-label="Metric" value={key} onChange={e => setRequested(e.target.value)}>
-      {keys.map(k => <option key={k}>{k}</option>)}</select></label>
-      <span className="review-muted">Optimizer step · click a point to select the nearest saved evaluation</span>
+      {keys.some(k => k.includes("/loss_base/")) && <optgroup label="Timeframe loss">
+        {keys.filter(k => k.includes("/loss_base/")).map(k => <option key={k}>{k}</option>)}
+      </optgroup>}
+      <optgroup label="Other metrics">
+        {keys.filter(k => !k.includes("/loss_base/")).map(k => <option key={k}>{k}</option>)}
+      </optgroup></select></label>
+      <span className="review-muted">{key.includes("/loss_base/")
+        ? "Timeframe loss · weighted price, activity and coordinate terms"
+        : "Optimizer step · click a point to select the nearest saved evaluation"}</span>
     </div>
     {selected.error && <p role="status" className="review-muted">{selected.error}</p>}
     <CurveChart curves={curves} theme={theme} select={select} />
     <div className="review-legend">{curves.filter(c => c.points.length).map(c =>
       <span key={c.label}><i style={{ background: `var(${c.color})` }} />{c.label}</span>)}</div>
+  </div>;
+}
+
+function ForecastDiagnostics({ report, horizon }: { report?: Report; horizon: string }) {
+  const direction = (stream: string, key: string) => value(report, `${horizon}/${stream}/from_last_1bp/${key}`);
+  const directionKeys = ["down_recall_pct", "flat_recall_pct", "up_recall_pct",
+    "balanced_accuracy_pct", "predicted_flat_pct"];
+  const haveDirection = direction("trade","accuracy_pct") !== undefined;
+  const haveLoss = FORECAST_FRAMES.some(frame => value(report, `loss_base/${frame}`) !== undefined);
+  return <div className="review-table-scroll">
+    {haveDirection && <table className="review-table">
+      <caption>Direction vs last close · moves within ±1 bp are flat</caption>
+      <thead><tr>{["Stream","Pairs","Down recall %","Flat recall %","Up recall %",
+        "Balanced %","Forecast flat %"].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+      <tbody>{["trade","bid","ask"].map(stream => <tr key={stream}>
+        <th scope="row">{stream}</th>
+        <td>{integer(["down","flat","up"].reduce((total, kind) => total + (direction(stream, kind+"_count") ?? 0),0))}</td>
+        {directionKeys.map(key => <td key={key}>{number(direction(stream,key),2)}</td>)}
+      </tr>)}</tbody>
+    </table>}
+    {haveLoss && <table className="review-table">
+      <caption>Base loss by timeframe · weighted price, activity and coordinate terms</caption>
+      <thead><tr><th scope="col">Timeframe</th>{FORECAST_FRAMES.map(frame => <th key={frame} scope="col">{frame}</th>)}</tr></thead>
+      <tbody><tr><th scope="row">Base loss</th>{FORECAST_FRAMES.map(frame =>
+        <td key={frame}>{number(value(report, `loss_base/${frame}`),4)}</td>)}</tr></tbody>
+    </table>}
+    {!haveDirection && !haveLoss && <p className="review-empty">This evaluation predates timeframe diagnostics.</p>}
   </div>;
 }
 
@@ -109,7 +144,8 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
     value(report,prefix+field)!==undefined && value(report,prefix+reference)===undefined);
   const directionThreshold = 100/DIRECTION_CLASSES;
   const showDirection = visibleView==="dollars" || (visibleView==="heatmap" && metric==="direction_accuracy_pct");
-  const showError = visibleView!=="heatmap" || metric==="close_mae";
+  const showError = visibleView==="dollars" || visibleView==="prices"
+    || (visibleView==="heatmap" && metric==="close_mae");
   const scalarRows = horizons.length ? [] : Object.entries(report ?? {})
     .filter((entry): entry is [string,number]=>typeof entry[1]==="number" && entry[0]!=="step").slice(0,100);
   const rawPriceRange = valueRange(scalarRows.filter(([key])=>RAW_PRICE_MAE.test(key)).map(([,error])=>error));
@@ -126,7 +162,7 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
       </select></label>}
       {v2 && <label>View <select aria-label="View" value={view} onChange={e=>setView(e.target.value)}>
         <option value="heatmap">Price × bps</option><option value="dollars">Dollar moves</option>
-        <option value="prices">Price summary</option></select></label>}
+        <option value="prices">Price summary</option><option value="diagnostics">Timeframe diagnostics</option></select></label>}
     </div>
     <div className="review-evidence">
       <span>Step <b>{integer(selected?.step)}</b></span><span>Origins <b>{integer(selected?.origins)}</b></span>
@@ -153,7 +189,7 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
         </>}
         {metric==="skill" && visibleView==="heatmap" && <span>Skill · <strong>0%</strong> ties last close</span>}
       </div>}
-    {!horizons.length ? (report ? <>
+    {visibleView==="diagnostics" ? <ForecastDiagnostics report={report} horizon={horizon}/> : !horizons.length ? (report ? <>
       {(rawPriceRange || scalarRows.some(([key])=>key.endsWith("/moving_direction_pct"))) &&
         <div className="review-breakdown-key">
           {scalarRows.some(([key])=>key.endsWith("/moving_direction_pct")) && <span>Moving direction · <strong>50%</strong> reference</span>}

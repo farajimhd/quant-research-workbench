@@ -6,7 +6,7 @@ import torch
 from torch.nn import functional as F
 
 from ..phase0_v7.transforms import coordinates, decode
-from ..phase2_v5.model import HORIZONS, SLOTS
+from ..phase2_v5.model import HORIZONS, NAMES, SLOTS
 from ..phase2_v5.run_train import predict
 from .model import ConsistencyEvaluation, ConsistencyGradients
 
@@ -122,16 +122,36 @@ class RelativeOutput:
     def __init__(self, model, teacher, args):
         super().__init__(model, teacher, args)
         self.relative = RelativeReadout(teacher, args.relative_modes)
+        weights = getattr(args, "price_loss_scales", None)
+        if weights is None:
+            self.price_loss_scales = None
+        else:
+            # Only the main decoded log-price loss changes. Keep the activity,
+            # coordinate and structural terms on their existing scales.
+            scales = [scale for scale, width in zip(weights, HORIZONS, strict=True)
+                      for _ in range(width)]
+            self.price_loss_scales = teacher.mean.new_tensor(
+                [[scale if channel % 6 < 4 else 1. for channel in range(18)]
+                 for scale in scales])
 
     def forecast(self, inputs, anchors):
         coordinates_only = predict(self.model, self.teacher, inputs, self.args, coordinate_only=True)
-        return self.relative.decode(coordinates_only, *anchors[:2])
+        out = self.relative.decode(coordinates_only, *anchors[:2])
+        if self.price_loss_scales is not None:
+            out["price_loss_scales"] = self.price_loss_scales
+        out["frame_losses"] = None
+        return out
 
 
 class RelativeGradients(RelativeOutput, ConsistencyGradients):
+    component_names = ConsistencyGradients.component_names + tuple(f"base/{name}" for name in NAMES)
+
     def objective(self, forecast, logs, valid, anchors):
         self.relative.add_coordinate_error(forecast, logs, valid)
-        return super().objective(forecast, logs, valid, anchors)
+        loss = super().objective(forecast, logs, valid, anchors)
+        if self.components is not None:
+            self.components = torch.cat((self.components, forecast["frame_losses"]))
+        return loss
 
 
 class TrialEvaluation(ConsistencyEvaluation):
@@ -184,19 +204,34 @@ class RelativeEvaluation(RelativeOutput, TrialEvaluation):
     def __init__(self, model, teacher, args):
         super().__init__(model, teacher, args)
         self.anchor_counts = torch.zeros(3, device="cuda", dtype=torch.int64)
+        self.frame_losses = torch.zeros(len(NAMES), device="cuda", dtype=torch.float64)
+        self.frame_origins = torch.zeros((), device="cuda", dtype=torch.int64)
 
     def reset(self):
         super().reset()
         self.anchor_counts.zero_()
+        self.frame_losses.zero_()
+        self.frame_origins.zero_()
 
     def objective(self, out, logs, valid, anchors):
         observed = self.relative.add_coordinate_error(out, logs, valid) & self.relative.active
         self.anchor_counts.add_(torch.stack((observed.sum(), (observed & ~out["reference_observed"]).sum(),
                                             (observed & out["near_zero"]).sum())))
-        return super().objective(out, logs, valid, anchors)
+        losses = super().objective(out, logs, valid, anchors)
+        # Validity is the graph's padding mask. Every admitted origin has
+        # at least one supervised target.
+        count = valid.any((1, 2)).sum()
+        self.frame_losses.add_(out["frame_losses"].double() * count)
+        self.frame_origins.add_(count)
+        return losses
 
     def result(self, count):
         total, missing, near_zero = self.anchor_counts.tolist()
-        return {**super().result(count), "relative/scored_coordinates": total,
+        if int(self.frame_origins) != count:
+            raise ValueError("Timeframe loss origin count differs from evaluation coverage")
+        return {**super().result(count),
+                **{f"loss_base/{name}": value / count
+                   for name, value in zip(NAMES, self.frame_losses.tolist())},
+                "relative/scored_coordinates": total,
                 "relative/missing_anchor_pct": 100 * missing / max(total, 1),
                 "relative/near_zero_fallback_pct": 100 * near_zero / max(total, 1)}

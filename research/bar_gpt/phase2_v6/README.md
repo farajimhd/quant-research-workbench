@@ -151,3 +151,18 @@ parent. For a matched profile, pass `--profile-sessions 1024 --compare-mixed
 and CUDA preparation lanes. Both controls and candidates visit the same source
 prefix with the same update count. Reports include batch-loss variance,
 training throughput and matched held-out metrics.
+
+Run the timeframe-scale comparison on a stopped anchored-ratio run:
+
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = '1'
+python -B -m research.bar_gpt.phase2_v6.run_timeframe_trials --parent <run> --output <trial-runtime> --source-revision <commit>
+```
+
+Both arms restore the same model, AdamW, RNG and traversal cursor. The trial
+fits scales from nonzero close moves in a seeded training-only sample. It
+multiplies the inherited log-price factor by the square root of the 1s-to-frame
+median move ratio, bounded to [0.05, 1]. The other loss terms stay fixed.
+Both arms are evaluated against the same unscaled development objective and
+last-close baseline. The calibration manifest and comparison are written under
+the trial runtime.

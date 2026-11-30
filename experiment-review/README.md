@@ -78,6 +78,14 @@ move schemas. Click a heatmap cell to carry its bucket into the detail panels.
 A reduced chart series preserves min/max points from each bucket to retain
 spikes. The Logs and Provenance panel shows the most recent indexed points.
 
+Phase 2 anchored-ratio runs publish `train/loss_base/<timeframe>` and matching
+development and validation series. These are the weighted price, activity, and
+coordinate terms, before the shared directional, structure, and consistency
+penalties. In Evaluation Breakdown, **Timeframe diagnostics** shows those
+values and separate down, flat, and up recall against last close. Both the
+target and forecast are flat within ±1 basis point, inclusive. Exact-sign
+direction remains available as a separate metric.
+
 The experiment browser searches across the local catalog and filters by family
 and status. Find a panel searches panel names, categories, and descriptions.
 Run Progress opens above the canvas by default and can be restored from this

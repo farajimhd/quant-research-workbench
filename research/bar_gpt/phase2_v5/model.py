@@ -44,6 +44,8 @@ def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1
     pred = torch.where(ratio, out["code"], out["logs"])
     target = torch.where(ratio, code, logs)
     factors = loss_factors(decoder.config.price_factor, logs.device, logs.dtype)
+    if "price_loss_scales" in out:
+        factors = factors * out["price_loss_scales"]
     native = torch.nn.functional.smooth_l1_loss((pred - target) * factors,
                                               torch.zeros_like(pred), reduction="none")
     normalized = (code - decoder.mean[:18]) / decoder.scale[:18]
@@ -73,6 +75,8 @@ def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1
         available.append(active.any())
         start += width
     denominator = torch.stack(available).sum().clamp_min(1)
+    if "frame_losses" in out:
+        out["frame_losses"] = torch.stack(losses).detach()
     loss = torch.stack(losses).sum() / denominator
     if return_components:
         return loss, torch.stack(components).sum(0) / denominator

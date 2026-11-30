@@ -12,7 +12,7 @@ class Metrics:
     def __init__(self, device, *, fine_moves=False):
         self.fine_moves = MoveMetrics(device, version=fine_moves) if fine_moves else None
         self.raw = torch.zeros((2, SLOTS, 18), dtype=torch.float64, device=device)
-        self.directions = torch.zeros((3, SLOTS, 3, 9), dtype=torch.int64, device=device)
+        self.directions = torch.zeros((4, SLOTS, 3, 9), dtype=torch.int64, device=device)
         self.persistence = torch.zeros((3, SLOTS, 3), dtype=torch.float64, device=device)
         self.invalid = torch.zeros((), device=device, dtype=torch.int64)
         self.move_edges = torch.tensor([.05,.1,.25,.5,1.,2.],device=device,dtype=torch.float64)
@@ -77,12 +77,20 @@ class Metrics:
         for j, (forecast, target, mask) in enumerate(tests):
             label = (torch.where(mask, target, 0).sign().long()+1)*3 + torch.where(mask, forecast, 0).sign().long()+1
             self.directions[j].scatter_add_(-1, label.permute(1, 2, 0), mask.permute(1, 2, 0).long())
+        # Compare both moves to the same causal reference. Inclusive bounds
+        # absorb log round-trip error and economically tiny signed moves.
+        flat_width = anchor * .0001
+        target_move, predicted_move = y_close - anchor, p_close - anchor
+        target_class = 1 + (target_move > flat_width).long() - (target_move < -flat_width).long()
+        predicted_class = 1 + (predicted_move > flat_width).long() - (predicted_move < -flat_width).long()
+        labels = 3 * target_class + predicted_class
+        self.directions[3].scatter_add_(-1, labels.permute(1, 2, 0), base.permute(1, 2, 0).long())
         return (*trade, *move_detail, predicted.unflatten(-1, (3, 6))[..., :4])
 
     def result(self):
         sums, counts = self.raw.cpu()
         move_bins = self.move_bins.cpu()
-        matrices = self.directions.cpu().reshape(3, SLOTS, 3, 3, 3)
+        matrices = self.directions.cpu().reshape(4, SLOTS, 3, 3, 3)
         baseline, comparable, eligible = self.persistence.cpu()
         signed_moves = self.signed_moves.cpu().tolist()
         price_groups = self.price_groups.cpu().reshape(4, SLOTS, 5, 3)
@@ -129,7 +137,7 @@ class Metrics:
                             result[f"{key}/direction_accuracy_pct"] = 100*correct/size
                             result[f"{key}/close_mae"] = error/size
                             result[f"{key}/persistence_close_mae"] = naive/size
-                    for mode, confusion in zip(("candle","from_last","path"), matrices[:,slot,group]):
+                    for mode, confusion in zip(("candle","from_last","path","from_last_1bp"), matrices[:,slot,group]):
                         subtotal = confusion.sum(1)
                         if subtotal.sum() == 0:
                             continue
@@ -140,6 +148,11 @@ class Metrics:
                         result[f"{key}/balanced_accuracy_pct"] = float(100*(correct[present]/subtotal[present]).mean())
                         for index, label in enumerate(("down","flat","up")):
                             result[f"{key}/{label}_count"] = int(subtotal[index])
+                            if mode in ("from_last", "from_last_1bp"):
+                                if subtotal[index]:
+                                    result[f"{key}/{label}_recall_pct"] = float(100*correct[index]/subtotal[index])
+                                if mode == "from_last_1bp":
+                                    result[f"{key}/predicted_{label}_pct"] = float(100*confusion[:,index].sum()/subtotal.sum())
                 slot += 1
         if self.fine_moves:
             result.update(self.fine_moves.result())

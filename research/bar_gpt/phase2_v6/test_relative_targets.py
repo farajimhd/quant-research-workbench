@@ -6,7 +6,8 @@ from torch import nn
 
 from ..phase0_v7.transforms import coordinates, decode
 from ..phase2_v2.train import load_checkpoint, save_checkpoint
-from ..phase2_v5.model import Forecast, SLOTS
+from ..phase2_v5.metrics import Metrics
+from ..phase2_v5.model import Forecast, HORIZONS, SLOTS, objective
 from ..phase2_v5.schedule import cosine_by_pass
 from .model import BarForecast
 from .relative_targets import LINK_CENTER, PRICE, RelativeReadout, center_readout, output_layout
@@ -58,6 +59,51 @@ def test_cosine_training_starts_and_ends_at_requested_rates():
     rates = [cosine_by_pass(1e-6, 1e-5, index, 20) for index in range(20)]
     assert rates[0] == 1e-6 and rates[-1] == 1e-5
     assert all(previous < current for previous, current in zip(rates, rates[1:]))
+
+
+def test_frame_loss_logging_and_scaling_preserve_unrelated_gradients():
+    decoder = SimpleNamespace(config=SimpleNamespace(price_factor=1000.),
+                              mean=torch.zeros(18), scale=torch.ones(18))
+    target = torch.zeros(2, SLOTS, 18)
+    valid = torch.ones_like(target, dtype=torch.bool)
+    prediction = torch.full_like(target, .01, requires_grad=True)
+    out = dict(logs=prediction, code=prediction, normalized=prediction)
+    before = objective(decoder, out, target, valid)
+    recorded = dict(out, frame_losses=None)
+    baseline = objective(decoder, recorded, target, valid)
+    torch.testing.assert_close(before, baseline, rtol=0, atol=0)
+    torch.testing.assert_close(recorded["frame_losses"].mean(), before.detach())
+    scales = torch.ones(SLOTS, 18)
+    scales[-1, [j for j in range(18) if j % 6 < 4]] = .1
+    scaled = dict(out, frame_losses=None, price_loss_scales=scales)
+    after = objective(decoder, scaled, target, valid)
+    assert after < before
+    torch.testing.assert_close(recorded["frame_losses"][:-1], scaled["frame_losses"][:-1])
+    g0 = torch.autograd.grad(before, prediction)[0]
+    g1 = torch.autograd.grad(after, prediction)[0]
+    torch.testing.assert_close(g0[:, :sum(HORIZONS[:-1])], g1[:, :-1], rtol=0, atol=0)
+    torch.testing.assert_close(g0[:, -1, 4:6], g1[:, -1, 4:6], rtol=0, atol=0)
+    assert (g1[:, -1, :4].abs() < g0[:, -1, :4].abs()).all()
+
+
+def test_one_bp_deadband_classifies_both_sides_and_ignores_graph_padding():
+    actual = torch.full((5, SLOTS, 18), 100., dtype=torch.float64)
+    actual[:, :, 3] = torch.tensor([99.98, 100.005, 100.02, 99.997, 100.04], dtype=actual.dtype)[:, None]
+    predictions = actual.clone()
+    predictions[:, :, 3] = torch.tensor([99.98, 99.995, 99.98, 100.004, 100.04], dtype=actual.dtype)[:, None]
+    anchor = torch.full((5, SLOTS, 3), 100., dtype=actual.dtype)
+    valid = torch.ones_like(actual, dtype=torch.bool)
+    valid[-1] = False
+    prediction_logs = predictions.log()
+    prediction_logs[..., [4,5,10,11,16,17]] = predictions[..., [4,5,10,11,16,17]].log1p()
+    stats = Metrics("cpu")
+    stats.add({"logs": prediction_logs}, valid, (actual, anchor, torch.ones_like(anchor, dtype=torch.bool)))
+    report = stats.result()
+    name = "1s/h01/trade/from_last_1bp/"
+    assert [report[name+side+"_count"] for side in ("down", "flat", "up")] == [1, 2, 1]
+    assert [report[name+side+"_recall_pct"] for side in ("down", "flat", "up")] == [100., 100., 0.]
+    assert report[name+"predicted_flat_pct"] == 50.
+    assert report["1s/h01/trade/from_last/accuracy_pct"] == 25.
 
 
 def test_rolling_checkpoint_retries_a_transient_windows_reader_lock(tmp_path, monkeypatch):

@@ -227,3 +227,9 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
 .review-panel-options section + section { border-top:1px solid var(--border); margin-top:7px; padding-top:4px; }
 .review-picker-results .review-panel-option-icon { flex:none; color:var(--metric-accent-4); }
 .review-panel-option-copy { flex:1; min-width:0; overflow-wrap:anywhere; }
+.review-table caption {
+  caption-side: top;
+  padding: .55em .7em;
+  text-align: left;
+  font-weight: 600;
+}
