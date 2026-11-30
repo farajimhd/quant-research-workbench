@@ -165,6 +165,9 @@ def stage_graph_batch(buffers, arguments, n):
 
 
 class GraphInputs:
+    def forecast(self, inputs, anchors):
+        return predict(self.model, self.teacher, inputs, self.args)
+
     def window_buffer(self, n):
         graph = self.graphs.get(self.bucket(n))
         return graph[1][0][:n] if graph is not None else None
@@ -186,7 +189,7 @@ class ForecastGradients(GraphInputs):
         self.components = None
 
     def backward(self, inputs, logs, valid, *anchors):
-        forecast = predict(self.model, self.teacher, inputs, self.args)
+        forecast = self.forecast(inputs, anchors)
         loss = self.objective(forecast, logs, valid, anchors)
         loss.backward()
         # Release AccumulateGrad nodes before recording on a different stream.
@@ -256,7 +259,7 @@ class ForecastEvaluation(GraphInputs):
         return loss, loss
 
     def compute(self, inputs, logs, valid, raw, last, last_valid, *anchors):
-        out = predict(self.model, self.teacher, inputs, self.args)
+        out = self.forecast(inputs, anchors)
         detail = self.stats.add(out, valid, (raw, last, last_valid))
         losses = self.objective(out, logs, valid, anchors)
         return (*losses, detail) if getattr(self.args, "forecast_evidence", False) else losses
@@ -360,8 +363,10 @@ def report_metrics(report, prefix):
 
 
 def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, saved=None, evaluation=None,
-               *, session_type=DeviceSession, gradients_type=ForecastGradients, training_sample=None):
+               *, session_type=DeviceSession, gradients_type=ForecastGradients, training_sample=None,
+               update_limit=None, deadline=None):
     step = saved["step"] if saved else 0
+    end_step = step + update_limit if update_limit is not None else None
     cursor = tuple(saved["cursor"]) if saved else (0, 0)
     count = saved["windows"] if saved else 0
     pass_index = saved.get("pass_index", 0) if saved else 0
@@ -390,6 +395,9 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
         save_checkpoint(args.output/name, state)
     def stopped():
         return (args.output/"STOP").exists() or (args.output.parent/"STOP").exists()
+    def bounded_done():
+        return (end_step is not None and step >= end_step
+                or deadline is not None and time.monotonic() >= deadline)
     first, first_offset = cursor
     source = device_sessions(sessions(units, 0, first, args.workers,
                                       count_targets=(lambda session: session_target_counts(session, version=move_version))
@@ -417,7 +425,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
     profile_losses = []
     try:
         for number, (index, session, device) in enumerate(source):
-            if stopped():
+            if stopped() or bounded_done():
                 break
             rejected += session.rejected_origins
             daily_status[session.daily_status] += 1
@@ -448,7 +456,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
             else:
                 batches = order[offset:].split(args.batch_size)
             for ids in batches:
-                if not len(ids) or stopped():
+                if not len(ids) or stopped() or bounded_done():
                     break
                 inputs, logs, valid, _ = device.batch(ids, window_buffer=gradients.window_buffer(len(ids)))
                 last_batch = offset + len(ids) == len(order)
@@ -473,7 +481,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     log_count += len(ids)
                 step += 1
                 count += len(ids)
-                if args.profile_sessions:
+                if args.profile_sessions or update_limit is not None:
                     first_loss = loss.clone() if first_loss is None else first_loss
                     last_loss = loss
                     if getattr(args, "profile_loss_samples", False) and step % 10 == 0:
@@ -524,7 +532,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     next_validation += args.validation_every
                     interval, prior_count = time.perf_counter(), count
             compute_seconds += time.perf_counter()-tick
-            if args.profile_sessions and number+1 >= args.profile_sessions:
+            if bounded_done() or args.profile_sessions and number+1 >= args.profile_sessions:
                 break
         if reporter:
             checkpoint()
@@ -541,6 +549,8 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                    last_loss=float(last_loss) if last_loss is not None else None,
                    peak_gpu_bytes=torch.cuda.max_memory_allocated())
     if not reporter:
+        if update_limit is not None:
+            profile.update(cursor=cursor, pass_origins=pass_origins, schedule_candidates=candidates)
         if profile_losses:
             profile["loss_samples"] = profile_losses
         return profile

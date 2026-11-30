@@ -48,6 +48,7 @@ def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1
                                               torch.zeros_like(pred), reduction="none")
     normalized = (code - decoder.mean[:18]) / decoder.scale[:18]
     coord = torch.nn.functional.smooth_l1_loss(out["normalized"], normalized, reduction="none")
+    relative_coord = out.get("relative_coordinate_error", coord)
     losses = []
     original = []
     components = []
@@ -62,12 +63,13 @@ def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1
         price_loss = cells[:, :4].sum() / active[:, :4].sum().clamp_min(1)
         activity_loss = cells[:, 4:].sum() / active[:, 4:].sum().clamp_min(1)
         mask = observed[:, section]
-        shape = torch.where(mask, coord[:, section], 0).sum() / mask.sum().clamp_min(1)
+        shape = torch.where(mask, relative_coord[:, section], 0).sum() / mask.sum().clamp_min(1)
         losses.append(price * price_loss + activity * activity_loss + coordinate * shape)
         if return_components:
             components.append(torch.stack((price*price_loss, activity*activity_loss, coordinate*shape)))
         if return_original:
-            original.append(.5 * (price_loss + activity_loss) + .1 * shape)
+            absolute_shape = torch.where(mask, coord[:, section], 0).sum() / mask.sum().clamp_min(1)
+            original.append(.5 * (price_loss + activity_loss) + .1 * absolute_shape)
         available.append(active.any())
         start += width
     denominator = torch.stack(available).sum().clamp_min(1)

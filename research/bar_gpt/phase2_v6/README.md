@@ -1,5 +1,25 @@
 # Phase 2 frozen physical-bar cache trial
 
+## Bounded target transform comparison
+
+Run `python -B -m research.bar_gpt.phase2_v6.run_relative_trials --parent <stopped-consistency-run> --output <new-runtime> --source-revision <snapshot-commit> --updates 1200 --shape`.
+The absolute, raw ratio, log ratio, transformed ratio, and combined arms reuse
+one parent checkpoint, mixed-session cursor, and pass learning rate. Every arm
+starts fresh AdamW moments. Only repurposed output rows start at zero moves.
+The optional shape trials reuse the selected level transforms for both shape
+ablations. Checkpoints, manifests, and reports are local.
+
+Anchors are the last completed input candle for each timeframe. Valid targets
+retain their original masks and decoded raw-unit metrics. Missing anchor
+coordinates fall back to fixed training calibration. Transformed ratios use a
+difference when the absolute anchor coordinate is below 0.05. Raw ratios use
+a smooth positive multiplier. Fixed normalization units are 0.01 for price
+level, 0.001 for candle shape, and 1 for activity.
+
+Each arm validates at start, halfway, and at its matched update limit. The
+campaign comparison records speed, price-band errors, directional accuracy,
+spread and activity errors, cross-timeframe disagreement, and anchor coverage.
+
 ## Aligned cross-timeframe objective
 
 Fork a stopped eligible mixed-session run into a new directory using
