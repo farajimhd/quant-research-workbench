@@ -1,0 +1,230 @@
+"""Warm-start V6 on the sealed eligible population and report locally."""
+import os
+
+os.environ.update(PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+
+import argparse
+from contextlib import closing
+import gc
+import json
+import math
+from pathlib import Path
+import random
+from statistics import median
+
+import numpy as np
+import torch
+
+from ..phase2_v5 import run_train as v5
+from ..v5.checkpoint_transition_v1 import state_hash
+from .eligible_data import load_eligible_release
+from .model import BarForecast, CachedEvaluation, CachedGradients
+from .data import BarSession
+from .run_train import LAPTOP_RUNTIME, read
+
+
+PASSES = 20
+PEAK = 1e-5
+FLOOR = 1e-6
+VERSION = "phase2-v6-eligible-local20"
+
+
+def parent_state(root):
+    if not (root/"STOP").is_file() or read(root/"progress.json")["state"] != "stopped":
+        raise ValueError("Expected the verified, stopped V6 parent")
+    checkpoint = root/"checkpoint_last.pt"
+    config = read(root/"manifest.json")
+    model = config["execution_model"]
+    if model["version"] != "phase2-v6-bar-cache-full20":
+        raise ValueError("Expected the existing V6 forecast architecture and loss")
+    state = v5.load_checkpoint(checkpoint, model)
+    origin = dict(path=str(checkpoint), sha256=v5.file_hash(checkpoint), step=state["step"])
+    return config, state["model"], origin
+
+
+def subset(units):
+    rows = units.rows.filter(units.rows["split"] == 0)
+    return units.with_rows(rows.sample(n=min(128, len(rows)), seed=20261127, shuffle=True))
+
+
+def train_state(model, optimizer, contract):
+    return dict(model=model.state_dict(), optimizer=optimizer.state_dict(), rng=v5.rng_state(),
+                contract=contract, step=0, cursor=(0, 0), windows=0, best=float("inf"),
+                pass_index=0, pass_origins=0, schedule_candidates=0)
+
+
+def benchmark(args, units, teacher, model, optimizer, saved, sample, choices):
+    active = units.order_for_pass(0)
+    rows = []
+    baseline = None
+    for workers, lanes in choices:
+        args.workers, args.session_lanes = workers, lanes
+        torch.cuda.reset_peak_memory_stats()
+        result = v5.train_pass(args, active, teacher, model, optimizer, saved["contract"], saved=saved,
+                               session_type=BarSession, gradients_type=CachedGradients, training_sample=sample)
+        state = state_hash(dict(model=model.state_dict(), optimizer=optimizer.state_dict()))
+        engine = CachedEvaluation(model, teacher, args)
+        report = v5.evaluate(units, model, teacher, args, args.eval_sessions,
+                             evaluation=engine, session_type=BarSession)
+        if report is None:
+            raise InterruptedError("Benchmark evaluation stopped")
+        comparable = {k:v for k,v in report.items() if k not in ("seconds", "origins_per_second")}
+        signature = (state, result["updates"], result["interval_origins"])
+        if baseline is None:
+            baseline = (signature, comparable)
+        parity = signature == baseline[0] and all(math.isclose(value, baseline[1][key], rel_tol=1e-10, abs_tol=1e-10)
+                                                   for key, value in comparable.items())
+        row = dict(workers=workers, lanes=lanes, state_sha256=state, parity=parity, train=result,
+                   evaluation={key:report[key] for key in ("loss", "seconds", "origins_per_second", "origins")})
+        rows.append(row)
+        print(json.dumps(row), flush=True)
+        v5.write_json(args.output/"profile.json", dict(runs=rows))
+        del engine
+        gc.collect()
+        torch.cuda.empty_cache()
+    rates = {}
+    for row in rows:
+        if row["parity"]:
+            rates.setdefault((row["workers"],row["lanes"]), []).append(row["train"]["origins_per_second"])
+    eligible = {key:median(values) for key, values in rates.items()}
+    selected = max(eligible, key=eligible.get)
+    v5.write_json(args.output/"profile.json", dict(runs=rows, selected=dict(workers=selected[0], lanes=selected[1],
+                                                                            origins_per_second=eligible[selected])))
+
+
+def initial_reviews(args, units, sample, teacher, model, reporter):
+    engine = CachedEvaluation(model, teacher, args)
+    for scope, data, split, limit, file in (
+        ("development", units, 1, args.eval_sessions, "development-latest.json"),
+        ("training", sample, 0, 0, "training-sample-latest.json"),
+    ):
+        reporter.update(stage=f"{scope} baseline evaluation")
+        report = v5.evaluate(data, model, teacher, args, limit, reporter, engine, session_type=BarSession,
+                             split=split, evidence_scope=scope, evidence_step=0)
+        if report is None:
+            return False
+        if scope == "training":
+            report["full_split"] = False
+            report["sample"] = "fixed evaluation on up to 128 seeded eligible training sessions"
+        v5.write_json(args.output/file, dict(step=0, **report))
+        reporter.log(v5.report_metrics(report, ("training_sample" if scope=="training" else scope) + "/"), 0)
+        reporter.update(latest_evaluation={"scope":scope, "step":0, "loss":report["loss"]})
+    return True
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--output", type=Path, required=True)
+    cli.add_argument("--source-revision", required=True)
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--parent", type=Path)
+    mode.add_argument("--resume", action="store_true")
+    cli.add_argument("--eligibility", type=Path)
+    cli.add_argument("--workers", type=int, default=8)
+    cli.add_argument("--session-lanes", type=int, default=2)
+    cli.add_argument("--profile-sessions", type=int, default=0)
+    cli.add_argument("--compare-loaders", nargs="+", default=["8:2", "4:2", "12:3", "8:4", "8:2"])
+    cli.add_argument("--ticker-symbols", type=Path)
+    opt = cli.parse_args()
+    if (opt.resume and opt.profile_sessions or not opt.resume and not opt.eligibility
+            or not 1 <= opt.workers <= 32 or not 1 <= opt.session_lanes <= 4
+            or not 0 <= opt.profile_sessions <= 8192):
+        cli.error("Invalid resume, eligibility or bounded loader settings")
+    output = opt.output.resolve()
+    if opt.resume:
+        config = read(output/"manifest.json")
+        origin = config["warm_start"]
+        model_weights = None
+    else:
+        config, model_weights, origin = parent_state(opt.parent.resolve())
+    previous = config["execution_model"]
+    args = argparse.Namespace(**config["arguments"])
+    for key in ("teacher", "calibration", "unique_release"):
+        setattr(args,key,Path(getattr(args,key)).resolve())
+    args.eligibility = Path(args.eligibility if opt.resume else opt.eligibility).resolve()
+    args.loss_weights = v5.LossWeights(**previous["loss_weights"])
+    args.source_revision, args.output = opt.source_revision, output
+    args.resume = output/"checkpoint_last.pt" if opt.resume else None
+    args.passes, args.learning_rate, args.pass_cosine_floor = PASSES, PEAK, FLOOR
+    args.component_logging, args.fine_move_diagnostics, args.forecast_evidence = True, 2, True
+    args.profile_sessions = opt.profile_sessions
+    if not opt.resume:
+        args.workers, args.session_lanes = opt.workers, opt.session_lanes
+    v5.preflight(args, runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
+                 desktop_names=("lockapp.exe", "nvidia overlay.exe", "chrome.exe", "notepad.exe", "xboxidp.exe"),
+                 desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
+                                r"c:\windows\immersivecontrolpanel\systemsettings.exe",
+                                str(Path(os.environ["LOCALAPPDATA"])/"Programs/Microsoft VS Code/Code.exe").lower()))
+    with v5.lease(output):
+        if torch.cuda.mem_get_info()[0] < 16 * 2**30:
+            raise RuntimeError("Expected at least 16 GiB of available GPU memory")
+        torch.set_num_threads(1)
+        torch.set_float32_matmul_precision("highest")
+        random.seed(51771)
+        np.random.seed(51771)
+        torch.manual_seed(51771)
+        teacher, frozen = v5.teacher_for(args)
+        units, release, coverage = load_eligible_release(args.unique_release, args.eligibility, args.locality)
+        with closing(units.index):
+            base_hash = previous["data"].get("parent_hash", previous["data"]["hash"])
+            if frozen != previous["teacher"] or release["hash"] != base_hash:
+                raise ValueError("Warm-start teacher or source shards differ")
+            args.pass_origins_total = units.train_eligible
+            merged_hash = v5.digest(dict(parent=base_hash, eligibility=units.index.seal["hash"]))
+            data = dict(release, hash=merged_hash, parent_hash=base_hash, eligibility=units.index.seal["hash"],
+                        split_counts=coverage)
+            schedule = dict(kind="cosine_once_per_completed_pass", passes=PASSES, start=PEAK, end=FLOOR,
+                            candidates_per_pass=args.pass_origins_total)
+            contract = dict(previous, version=VERSION, source=previous["source"] if opt.resume else opt.source_revision,
+                            data=data, schedule=schedule, warm_start=origin)
+            model = BarForecast(v5.Forecast()).cuda()
+            optimizer = torch.optim.AdamW(model.parameters(), lr=PEAK, fused=True)
+            checkpoint = output/"checkpoint_last.pt"
+            if opt.resume:
+                saved = v5.load_checkpoint(checkpoint, contract)
+                if saved["pass_index"] >= PASSES:
+                    raise ValueError("The run has completed all requested passes")
+                active = units.order_for_pass(saved["pass_index"])
+                if v5.candidate_prefix(active,*saved["cursor"]) != saved["schedule_candidates"]:
+                    raise ValueError("Resume cursor differs from the eligible population")
+            else:
+                model.load_state_dict(model_weights)
+                saved = train_state(model, optimizer, contract)
+                if args.profile_sessions:
+                    # state_dict tensors alias parameters until copied off device.
+                    saved["model"] = {key:value.detach().cpu().clone() for key,value in saved["model"].items()}
+                else:
+                    v5.save_checkpoint(checkpoint,saved)
+            sample = subset(units)
+            if args.profile_sessions:
+                choices = [tuple(map(int, choice.split(":"))) for choice in opt.compare_loaders]
+                if any(not 1 <= w <= 32 or not 1 <= l <= 4 for w,l in choices):
+                    raise ValueError("Invalid benchmark workers or lanes")
+                benchmark(args, units, teacher, model, optimizer, saved, sample, choices)
+                return
+            if opt.ticker_symbols:
+                from ..phase2_v5.evidence import read_symbols
+                v5.write_json(output/"ticker-symbols.json", read_symbols(opt.ticker_symbols))
+            report_config = dict(model=contract, execution_model=contract, execution_source=args.source_revision,
+                                 arguments=vars(args), warm_start=origin, reporting="local", wandb_upload_files=False,
+                                 execution_host="ROG835", panel_title="Phase 2 V6 · eligible origins",
+                                 training_sample_hash=v5.digest(sample.rows["path"].to_list()))
+            v5.write_json(output/"manifest.json", json.loads(json.dumps(report_config, default=str)))
+            reporter = v5.Reporter(output, report_config, mode="disabled", project="disabled", upload_files=False)
+            try:
+                reporter.update(epoch=saved["pass_index"]+1, epochs=PASSES, step=saved["step"], done=saved["windows"],
+                                learning_rate=v5.cosine_by_pass(PEAK,FLOOR,saved["pass_index"],PASSES),
+                                pass_origins_done=saved["schedule_candidates"], pass_origins_total=args.pass_origins_total)
+                status = "stopped"
+                if saved["step"] or initial_reviews(args, units, sample, teacher, model, reporter):
+                    status = v5.train(args, units, teacher, model, optimizer, contract, reporter, saved,
+                                      session_type=BarSession, gradients_type=CachedGradients,
+                                      evaluation_type=CachedEvaluation, training_sample=sample)
+            except BaseException as error:
+                reporter.finish("failed", repr(error))
+                raise
+            reporter.finish(status)
+
+
+if __name__ == "__main__":
+    main()

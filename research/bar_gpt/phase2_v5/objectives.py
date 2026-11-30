@@ -113,16 +113,28 @@ def structural_terms(out, logs, valid, anchors, weights, encoded_targets):
     return direction, range_loss, ohlc, from_last
 
 
-def forecast_objective(decoder, out, logs, valid, weights, anchors=None, *, return_original=False):
+LOSS_COMPONENTS = ("price", "activity", "coordinate", "direction", "from_last", "range", "ohlc")
+
+
+def forecast_objective(decoder, out, logs, valid, weights, anchors=None, *, return_original=False,
+                       return_components=False):
     structural = bool(weights.direction or weights.range or weights.ohlc or weights.from_last)
     encoded_targets = coordinates(torch.where(valid, logs, 0), valid) if structural else None
     base = objective(decoder, out, logs, valid, price=weights.price, activity=weights.activity,
-                     coordinate=weights.coordinate, encoded_targets=encoded_targets, return_original=return_original)
+                     coordinate=weights.coordinate, encoded_targets=encoded_targets, return_original=return_original,
+                     return_components=return_components)
     if not structural:
+        if return_components:
+            return base[0], F.pad(base[1], (0, 4))
         return base
     direction, candle_range, ohlc, from_last = structural_terms(out, logs, valid, anchors, weights, encoded_targets)
-    if weights.anchored_direction:
-        direction = .5 * (direction + from_last)
-    extra = (weights.direction * direction + weights.range * candle_range + weights.ohlc * ohlc
+    mixed_direction = .5 * (direction + from_last) if weights.anchored_direction else direction
+    extra = (weights.direction * mixed_direction + weights.range * candle_range + weights.ohlc * ohlc
              + weights.from_last * from_last)
+    if return_components:
+        direction_weight = weights.direction * (.5 if weights.anchored_direction else 1.)
+        anchor_weight = weights.direction * .5 if weights.anchored_direction else weights.from_last
+        parts = torch.stack((direction_weight*direction, anchor_weight*from_last,
+                             weights.range*candle_range, weights.ohlc*ohlc))
+        return base[0] + extra, torch.cat((base[1], parts))
     return (base[0] + extra, base[1]) if return_original else base + extra

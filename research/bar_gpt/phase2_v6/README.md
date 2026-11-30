@@ -59,7 +59,31 @@ For each timeframe, `latest_N` counts rejected latest bars or missing complete
 contexts. `history_N` counts origins that have a usable latest bar but fall short
 on history. Rejection counts may overlap across timeframes.
 
-`EligibilityIndex.read` returns bits in original candidate order. A consumer
-combines these bits with the original candidate-to-example check and leaves all
-bar pools and stored target mappings in place. This is a distinct training
-population and the original V6 launcher resumes only its original population.
+`EligibilityIndex.read` returns bits in original candidate order. The eligible
+loader combines these bits with the original candidate-to-example check and
+leaves all bar pools and stored target mappings in place. It skips the SQL mask
+lookup for entirely eligible sessions.
+
+## Locally reported eligible run
+
+```powershell
+python -B -u -m research.bar_gpt.phase2_v6.run_eligible --parent <verified-stopped-v6-run> --eligibility <sealed-eligibility-directory> --output <new-C-TradingML-runtime> --source-revision <deployed-commit> --workers 8 --session-lanes 2
+```
+
+The first launch reads only the parent model weights. The original frozen
+teacher, forecast head and objective stay in place. AdamW and the batch
+traversal start at zero, and the holdout and fixed training sample use the same
+eligibility filter as training. Each full pass reshuffles the eligible
+sessions. The learning rate holds constant within each pass and decays across
+twenty passes from 1e-5 to 1e-6. Source-valid targets beyond the input-domain
+limits continue to contribute to supervision.
+
+Use the same output directory and replace `--parent` and `--eligibility` with
+`--resume` to restore the complete new run state. Keep the STOP marker for the
+original parent. Metrics, eligibility coverage, sampled forecasts and run
+status are local Experiment Review artifacts. W&B is disabled.
+
+An isolated output with `--profile-sessions 1024` benchmarks loader workers and
+CUDA session lanes on one shuffled prefix from the same initial checkpoint. It
+reports throughput and peak memory, and admits a setting only when its
+optimizer/model state and held-out evaluation match the baseline.

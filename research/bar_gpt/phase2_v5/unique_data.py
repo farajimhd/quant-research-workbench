@@ -80,7 +80,7 @@ def payload(session):
                 **{f"target{i}": value for i, value in enumerate(session.targets)})
 
 
-def read_session(path, sha, candidates, eligible):
+def read_session(path, sha, candidates, eligible, *, input_mask=None, accepted=None):
     content = path.read_bytes()
     if hashlib.sha256(content).hexdigest() != sha:
         raise ValueError(f"Session payload hash differs: {path}")
@@ -90,9 +90,15 @@ def read_session(path, sha, candidates, eligible):
             raise ValueError(f"Unique session count/order differs: {path}")
         result = eligible_session([data[k] for k in POOL_KEYS], data["endpoints"],
                                   [data[f"target{i}"] for i in range(len(FRAMES))],
-                                  origins, "sealed-source-targets")
-    if len(result.origins) != eligible:
+                                  origins, "sealed-source-targets", input_mask=input_mask)
+    if candidates - result.rejected_origins != eligible:
         raise ValueError(f"Session eligibility differs: {path}")
+    if accepted is not None:
+        if len(result.origins) != accepted:
+            raise ValueError(f"Filtered origin count differs: {path}")
+        # The filtered traversal accounts only for accepted origins. Preserve
+        # every pool and the original context and target indices.
+        result.rejected_origins = 0
     return result
 
 
@@ -104,6 +110,9 @@ class UniqueRelease:
 
     def __len__(self):
         return self.rows.height
+
+    def with_rows(self, rows):
+        return UniqueRelease(self.root, rows, self.locality)
 
     def order_for_pass(self, index):
         seed = 17041 + 1009 * index
@@ -118,7 +127,7 @@ class UniqueRelease:
             training = groups.join(training, on="_group", maintain_order="left_right").drop("_position", "_group")
         else:
             training = training.sample(fraction=1., shuffle=True, seed=seed)
-        return UniqueRelease(self.root, training.vstack(self.rows.filter(pl.col("split") == 1)), self.locality)
+        return self.with_rows(training.vstack(self.rows.filter(pl.col("split") == 1)))
 
     @cached_property
     def prefix(self):

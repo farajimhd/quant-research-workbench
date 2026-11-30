@@ -83,6 +83,12 @@ def test_direction_and_zero_padding_preserve_objective_and_gradient():
                                              (anchor, anchor_valid), return_original=True)
     torch.testing.assert_close(reported, original)
     torch.testing.assert_close(reference, objective(teacher, teacher.decode(prediction), target, valid))
+    captured, parts = forecast_objective(teacher, teacher.decode(prediction), target, valid, weights,
+                                         (anchor, anchor_valid), return_components=True)
+    torch.testing.assert_close(captured, original, rtol=0, atol=0)
+    torch.testing.assert_close(parts.sum(), original)
+    torch.testing.assert_close(torch.autograd.grad(captured, prediction)[0],
+                               torch.autograd.grad(original, prediction, retain_graph=True)[0], rtol=0, atol=0)
     padded = forecast_objective(teacher, teacher.decode(pad(prediction)), pad(target), pad(valid),
                                 weights, (pad(anchor), pad(anchor_valid)))
     torch.testing.assert_close(original, padded)

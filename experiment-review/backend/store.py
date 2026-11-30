@@ -390,7 +390,8 @@ class Store:
         if certificate.name != "certificate.json" or not any(inside(certificate, root) for root in self.roots):
             raise ValueError("Certified release is outside the configured roots")
         release = get_json(certificate)
-        if not release or release.get("hash") != manifest.get("execution_model", {}).get("data", {}).get("hash"):
+        model_data = manifest.get("execution_model", {}).get("data", {})
+        if not release or release.get("hash") != model_data.get("parent_hash", model_data.get("hash")):
             raise ValueError("Certified release identity differs")
         return chart(certificate.parent, saved, timeframe)
 

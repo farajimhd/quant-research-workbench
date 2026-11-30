@@ -36,7 +36,7 @@ class Forecast(nn.Module):
 
 
 def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1,
-              encoded_targets=None, return_original=False):
+              encoded_targets=None, return_original=False, return_components=False):
     """Phase0 V7/V29 coordinates and weighted price/activity families per frame."""
     code, observed = encoded_targets if encoded_targets is not None else coordinates(logs, valid)
     ratio = torch.arange(18, device=valid.device) == 5
@@ -50,6 +50,7 @@ def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1
     coord = torch.nn.functional.smooth_l1_loss(out["normalized"], normalized, reduction="none")
     losses = []
     original = []
+    components = []
     available = []
     start = 0
     for width in HORIZONS:
@@ -63,10 +64,14 @@ def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1
         mask = observed[:, section]
         shape = torch.where(mask, coord[:, section], 0).sum() / mask.sum().clamp_min(1)
         losses.append(price * price_loss + activity * activity_loss + coordinate * shape)
+        if return_components:
+            components.append(torch.stack((price*price_loss, activity*activity_loss, coordinate*shape)))
         if return_original:
             original.append(.5 * (price_loss + activity_loss) + .1 * shape)
         available.append(active.any())
         start += width
     denominator = torch.stack(available).sum().clamp_min(1)
     loss = torch.stack(losses).sum() / denominator
+    if return_components:
+        return loss, torch.stack(components).sum(0) / denominator
     return (loss, torch.stack(original).sum() / denominator) if return_original else loss

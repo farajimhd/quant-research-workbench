@@ -22,9 +22,9 @@ from .unique_data import load_unique_release
 from .metrics import Metrics
 from .move_diagnostics import TrainingCensus, session_target_counts
 from .model import Forecast, HORIZONS, NAMES, objective
-from .objectives import LossWeights, forecast_objective
+from .objectives import LOSS_COMPONENTS, LossWeights, forecast_objective
 from .schedule import (PASSES, FLOOR, UNIQUE_PASSES, UNIQUE_FLOOR, PEAK_FACTOR, LEGACY_SOURCE,
-                       cosine_rate, order_for_pass, candidate_prefix)
+                       cosine_by_pass, cosine_rate, order_for_pass, candidate_prefix)
 
 
 def parser():
@@ -174,10 +174,17 @@ class ForecastGradients(GraphInputs):
         self.model, self.teacher, self.args = model, teacher, args
         self.graphs = {}
         self.warmed = set()
+        self.component_graphs = {}
+        self.components = None
 
     def backward(self, inputs, logs, valid, *anchors):
-        loss = batch_objective(self.teacher, predict(self.model, self.teacher, inputs, self.args),
-                               logs, valid, self.args, anchors)
+        forecast = predict(self.model, self.teacher, inputs, self.args)
+        if getattr(self.args, "component_logging", False):
+            loss, components = forecast_objective(self.teacher, forecast, logs, valid, self.args.loss_weights,
+                                                   anchors, return_components=True)
+            self.components = components.detach()
+        else:
+            loss = batch_objective(self.teacher, forecast, logs, valid, self.args, anchors)
         loss.backward()
         # Release AccumulateGrad nodes before recording on a different stream.
         return loss.detach()
@@ -205,11 +212,13 @@ class ForecastGradients(GraphInputs):
                 loss = self.backward(*buffers)
             grads = tuple(p.grad for p in self.model.parameters())
             self.graphs[bucket] = graph, buffers, loss, grads
+            self.component_graphs[bucket] = self.components
         graph, buffers, loss, grads = self.graphs[bucket]
         stage_graph_batch(buffers, arguments, n, (2, 4) if anchors else (2,))
         for parameter, grad in zip(self.model.parameters(), grads):
             parameter.grad = grad
         graph.replay()
+        self.components = self.component_graphs[bucket]
         return loss
 
 
@@ -369,6 +378,14 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                              session_type=session_type)
     start = interval = time.perf_counter()
     gradients = gradients_type(model, teacher, args)
+    pass_floor = getattr(args, "pass_cosine_floor", None)
+    fixed_rate = cosine_by_pass(args.learning_rate, pass_floor, pass_index, args.passes) if pass_floor else None
+    if fixed_rate is not None:
+        for group in optimizer.param_groups:
+            group["lr"] = fixed_rate
+    log_totals = (torch.zeros(1+len(LOSS_COMPONENTS), device="cuda")
+                  if getattr(args, "component_logging", False) else None)
+    log_count = 0
     starting_count = prior_count = count
     windows_encoded = 0
     reused_windows = 0
@@ -402,10 +419,12 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                 inputs, logs, valid, _ = device.batch(ids, window_buffer=gradients.window_buffer(len(ids)))
                 last_batch = offset + len(ids) == len(order)
                 traversed = len(ids) + (session.rejected_origins if last_batch else 0)
-                rate = cosine_rate(args.learning_rate, pass_index, candidates + traversed, pass_total,
-                                   unique=bool(args.unique_release))
-                for group in optimizer.param_groups:
-                    group["lr"] = rate
+                rate = fixed_rate
+                if rate is None:
+                    rate = cosine_rate(args.learning_rate, pass_index, candidates + traversed, pass_total,
+                                       unique=bool(args.unique_release))
+                    for group in optimizer.param_groups:
+                        group["lr"] = rate
                 optimizer.zero_grad(set_to_none=True)
                 anchors = device.forecast_anchors(ids) if args.loss_weights and args.loss_weights.uses_anchor else ()
                 loss = gradients(inputs, logs, valid, *anchors)
@@ -414,6 +433,10 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     checkpoint()
                     raise FloatingPointError(f"Invalid update {step} at {index}/{offset}")
                 optimizer.step()
+                if log_totals is not None:
+                    log_totals[0].add_(loss, alpha=len(ids))
+                    log_totals[1:].add_(gradients.components, alpha=len(ids))
+                    log_count += len(ids)
                 step += 1
                 count += len(ids)
                 if args.profile_sessions:
@@ -429,6 +452,12 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     speed = (count-prior_count)/max(time.perf_counter()-interval, .001)
                     metrics = {"train/loss": float(loss), "train/origins_per_second": speed,
                                "train/learning_rate": rate, "train/origins": count}
+                    if log_totals is not None:
+                        mean, *components = (log_totals / log_count).tolist()
+                        metrics.update({"train/loss": mean, "train/batch_loss": float(loss),
+                                        **{f"train/loss_{key}": value for key, value in zip(LOSS_COMPONENTS, components)}})
+                        log_totals.zero_()
+                        log_count = 0
                     metrics.update({"train/pass": pass_index+1, "train/pass_fraction": candidates/pass_total,
                                     "train/distinct_context_requests": windows_encoded,
                                     "train/reused_cross_session_contexts": reused_windows,
@@ -438,7 +467,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     reporter.update(stage="training", step=step, epoch=pass_index+1, epochs=args.passes, done=count,
                                     pass_origins_done=candidates, pass_origins_total=pass_total,
                                     samples_per_second=speed, pass_fraction=candidates/pass_total,
-                                    loss=float(loss), windows_per_second=speed,
+                                    loss=metrics["train/loss"], windows_per_second=speed,
                                     learning_rate=rate, session_index=index)
                     interval, prior_count = time.perf_counter(), count
                 if reporter and step % args.checkpoint_every == 0:

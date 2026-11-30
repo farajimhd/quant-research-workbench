@@ -165,9 +165,12 @@ def prepare(unit, successor=None, *, unique=False):
     return eligible_session(target_pools, ends, targets, times, status)
 
 
-def eligible_session(target_pools, ends, targets, times, status):
+def eligible_session(target_pools, ends, targets, times, status, *, input_mask=None):
     keep = np.logical_or.reduce([t[:, 0] >= 0 for t in targets])
-    return Session(target_pools, ends[keep], [x[keep] for x in targets], times[keep], status, int((~keep).sum()))
+    source_rejected = int((~keep).sum())
+    if input_mask is not None:
+        keep &= input_mask
+    return Session(target_pools, ends[keep], [x[keep] for x in targets], times[keep], status, source_rejected)
 
 
 def sessions(units, split, start, workers, *, count_targets=None):

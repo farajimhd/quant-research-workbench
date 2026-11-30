@@ -202,13 +202,18 @@ class EligibilityIndex:
         root = Path(root).resolve()
         seal = json.loads((root / "certificate.json").read_text())
         database = root / "masks.sqlite"
-        if (seal.pop("hash") != digest(seal) or seal["parent_hash"] != parent_hash
+        identity = seal.pop("hash")
+        if (identity != digest(seal) or seal["parent_hash"] != parent_hash
                 or seal["policy"] != POLICY or seal["database_sha256"] != file_hash(database)):
             raise ValueError("Phase 2 eligibility index identity differs")
-        self.db = sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)
+        self.seal = dict(seal, hash=identity)
+        self.db = sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True, check_same_thread=False)
+        from threading import Lock
+        self.lock = Lock()
 
     def read(self, ordinal, path, candidates):
-        row = self.db.execute("SELECT path,candidates,mask FROM masks WHERE ordinal=?", (ordinal,)).fetchone()
+        with self.lock:
+            row = self.db.execute("SELECT path,candidates,mask FROM masks WHERE ordinal=?", (ordinal,)).fetchone()
         if row is None or row[:2] != (path, candidates):
             raise ValueError("Eligibility mask does not match the original session")
         return np.unpackbits(np.frombuffer(row[2], dtype=np.uint8), count=candidates,

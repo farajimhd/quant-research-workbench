@@ -6,9 +6,11 @@ import polars as pl
 import pytest
 
 from ..phase2_v5.unique_data import POOL_KEYS, VERSION
+from ..phase2_v5.schedule import cosine_by_pass
 from ..v5.phase2_ar_shards.contract import BAR
 from ..v5.shards.contract import digest, file_hash, write_json
 from .input_eligibility import EligibilityIndex, build, check_frame, usable_bars
+from .eligible_data import load_eligible_release
 
 
 def bars(n):
@@ -73,3 +75,23 @@ def test_sealed_sidecar_preserves_source_and_round_trips_original_origins(tmp_pa
     assert file_hash(path) == sha
     with np.load(path) as original:
         assert np.array_equal(original["target0"], targets[0])
+    filtered, _, coverage = load_eligible_release(certificate,dest,locality=8)
+    try:
+        assert coverage[0]["input_accepted"] == 2
+        assert coverage[0]["eligible"] == 1
+        ordinal, row = next(filtered.order_for_pass(0).iter_load(0,0))
+        _, session = filtered.load(ordinal,row)
+        assert session.origins.tolist() == [1064]
+        assert session.targets[0].tolist() == [[65]]
+        assert len(session.pools[0]) == 66
+        assert filtered.candidate_prefix(1, 0) == 1
+        assert session.rejected_origins == 0
+    finally:
+        filtered.index.close()
+
+
+def test_pass_schedule_has_twenty_strictly_decreasing_rates():
+    rates = [cosine_by_pass(1e-5,1e-6,i,20) for i in range(20)]
+    assert rates[0] == 1e-5
+    assert rates[-1] == 1e-6
+    assert all(a > b for a,b in zip(rates,rates[1:]))
