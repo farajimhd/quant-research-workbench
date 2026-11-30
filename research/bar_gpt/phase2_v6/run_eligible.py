@@ -151,7 +151,8 @@ def main():
     if not opt.resume:
         args.workers, args.session_lanes = opt.workers, opt.session_lanes
     v5.preflight(args, runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
-                 desktop_names=("lockapp.exe", "nvidia overlay.exe", "chrome.exe", "notepad.exe", "xboxidp.exe"),
+                 desktop_names=("lockapp.exe", "nvidia overlay.exe", "rtkuwp_rs5.exe", "chrome.exe",
+                                "notepad.exe", "xboxidp.exe"),
                  desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
                                 r"c:\windows\immersivecontrolpanel\systemsettings.exe",
                                 str(Path(os.environ["LOCALAPPDATA"])/"Programs/Microsoft VS Code/Code.exe").lower()))
