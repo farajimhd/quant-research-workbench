@@ -29,7 +29,9 @@ export class ForecastCandleOverlay implements ISeriesPrimitive<Time> {
       const colors = this.colors;
       const scale = chart.timeScale();
       target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
-        const width = Math.max(2, Math.min(14, scale.options().barSpacing * 0.55));
+        // Follow the live horizontal scale so the forecast stays readable
+        // over the observed candle when the user zooms in.
+        const width = Math.max(1, scale.options().barSpacing * 0.72);
         const y = (value: number | null) => value===null ? null : series.priceToCoordinate(value);
         ctx.save();
         for (const candle of this.candles) {
