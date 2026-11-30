@@ -265,7 +265,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       <Suspense fallback={<p className="review-empty">Loading chart tools…</p>}>
       <ChartPanel key={`${blockKey}:${chartTimeframe}`}
         persistedOnly toolbarVariant="compact" tickerEditable={false} fitOnReferenceChange={false}
-        viewportControlsOnly preservedViewport={preservedViewport} initialFocusTime={firstTarget ?? inputEnd} oscillatorHeightScale={0.5}
+        preserveUserViewport preservedViewport={preservedViewport} initialFocusTime={firstTarget ?? inputEnd} oscillatorHeightScale={0.5}
         showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen={false}
         settingsStorageKey="experiment-review:forecast-chart" ticker={ticker ?? ""} timeframe={chartTimeframe}
         timeframes={frames} onTimeframeChange={setTimeframe} onTickerChange={()=>{}}

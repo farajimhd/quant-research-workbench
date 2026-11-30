@@ -771,7 +771,7 @@ type ChartPanelProps = {
   fitOnReferenceChange?: boolean;
   initialFocusTime?: number;
   oscillatorHeightScale?: number;
-  viewportControlsOnly?: boolean;
+  preserveUserViewport?: boolean;
   preservedViewport?: { current: ChartViewport | undefined };
   liveEntryLine?: LiveEntryLine | null;
   daySeparatorsVisible?: boolean;
@@ -981,7 +981,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   fitOnReferenceChange = true,
   initialFocusTime,
   oscillatorHeightScale = 1,
-  viewportControlsOnly = false,
+  preserveUserViewport = false,
   preservedViewport,
   toolbarVariant = "full",
   timeframe,
@@ -1197,6 +1197,8 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   const viewportReferenceKey = fitOnReferenceChange ? referenceKey : "";
   const internalViewport = useRef<ChartViewport | undefined>(undefined);
   const lockedViewportRef = preservedViewport ?? internalViewport;
+  const viewportCaptureFrame = useRef<number | null>(null);
+  const draggingViewport = useRef(false);
   const centerLabel = reference ? (fitOnReferenceChange ? "Center trade" : "Center origin") : "Center latest";
   const fullBlockView = !fitOnReferenceChange && initialFitMode === "all_loaded";
   const resetViewLabel = fullBlockView ? "Fit full block" : "Reset view";
@@ -1334,7 +1336,13 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   }
 
   function finishViewportInteraction() {
-    if (viewportControlsOnly) return;
+    if (preserveUserViewport) {
+      if (draggingViewport.current) {
+        draggingViewport.current = false;
+        captureUserViewport();
+      }
+      return;
+    }
     persistNativePaneLayout();
     scheduleScaleStabilization();
     scheduleOverlayRedrawBurst();
@@ -1392,7 +1400,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
 
   function rememberViewport() {
     const chart = priceChartRef.current;
-    if (!viewportControlsOnly || !chart || !payloadRef.current?.candles.length) return;
+    if (!preserveUserViewport || !chart || !payloadRef.current?.candles.length) return;
     lockedViewportRef.current = {
       timeframe: payloadRef.current.timeframe ?? timeframe, timeline: previousTimelineRef.current,
       logical: chart.timeScale().getVisibleLogicalRange(), time: chart.timeScale().getVisibleRange(),
@@ -1400,10 +1408,19 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     };
   }
 
+  function captureUserViewport() {
+    if (viewportCaptureFrame.current !== null) return;
+    // Read the result after Lightweight Charts handles the wheel or drag.
+    viewportCaptureFrame.current = window.requestAnimationFrame(() => {
+      viewportCaptureFrame.current = null;
+      rememberViewport();
+    });
+  }
+
   function restoreViewport() {
     const chart = priceChartRef.current;
     const view = lockedViewportRef.current;
-    if (!viewportControlsOnly || !chart || !view) return;
+    if (!preserveUserViewport || !chart || !view || draggingViewport.current || viewportCaptureFrame.current !== null) return;
     const scale = chart.timeScale();
     const next = previousTimelineRef.current;
     const matchingTimeline = view.timeline === next || (view.timeframe === payloadRef.current?.timeframe
@@ -1602,9 +1619,10 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     const palette = readChartPalette();
     const priceChart = createChart(priceRef.current, chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale, fullBlockView ? 0.001 : undefined));
     // Saved/certified pages never seize a viewport when more bars arrive.
-    priceChart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !persistedOnly, lockVisibleTimeRangeOnResize: viewportControlsOnly });
-    if (viewportControlsOnly) priceChart.applyOptions({
-      handleScroll: false, handleScale: false, layout: { panes: { enableResize: false } },
+    priceChart.timeScale().applyOptions({ shiftVisibleRangeOnNewBar: !persistedOnly, lockVisibleTimeRangeOnResize: preserveUserViewport });
+    if (preserveUserViewport) priceChart.applyOptions({
+      // Finish manual changes when the gesture ends so the saved range cannot drift.
+      kineticScroll: { mouse: false, touch: false }, layout: { panes: { enableResize: false } },
     });
     priceChartRef.current = priceChart;
     if (labeling) setLabelingChart(priceChart);
@@ -1692,7 +1710,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     });
     overlayInteractionCleanupRef.current = attachOverlayRedrawListeners(priceRef.current, scheduleOverlayRedraw, scheduleOverlayRedrawBurst);
     crosshairInputCleanupRef.current = attachZoomNormalizedCrosshairInput(priceRef.current);
-    if (!viewportControlsOnly) wheelZoomCleanupRef.current = attachFastWheelZoom(priceRef.current, priceChart);
+    wheelZoomCleanupRef.current = attachFastWheelZoom(priceRef.current, priceChart);
     window.requestAnimationFrame(() => resizeCharts());
     return () => cleanupChartRuntime();
   }, []);
@@ -1705,7 +1723,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     payloadRef.current = payload;
     if (!payload || !priceChartRef.current || !candleRef.current || !volumeRef.current) return;
     const viewportIdentity = `${ticker}:${timeframe}:${viewportReferenceKey || "no-reference"}`;
-    if ((!viewportControlsOnly || lockedViewportRef.current) && !fitOnReferenceChange && previousPayload !== payload && previousPayload?.candles === payload.candles
+    if ((!preserveUserViewport || lockedViewportRef.current) && !fitOnReferenceChange && previousPayload !== payload && previousPayload?.candles === payload.candles
         && previousPayload.volume === payload.volume && viewportIdentityRef.current === viewportIdentity) {
       drawReferenceLine(priceChartRef.current, referenceLayerRef.current, payload.candles,
         showReferenceLineRef.current ? referenceRef.current : null);
@@ -1727,7 +1745,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     );
     const shouldAutoFit = payload.candles.length > 0 && fitKey !== fittedChartKeyRef.current
       && !userViewportClaimedRef.current && (!persistedOnly || !fittedChartKeyRef.current)
-      && (!viewportControlsOnly || (!lockedViewportRef.current && initialFocusTime != null));
+      && (!preserveUserViewport || (!lockedViewportRef.current && initialFocusTime != null));
     const autoFitDeferred = shouldAutoFit && deferInitialFitUntilLoaded && loading;
     const preserveViewport = !shouldAutoFit || autoFitDeferred;
     const currentRange = preserveViewport ? priceChartRef.current.timeScale().getVisibleLogicalRange() : null;
@@ -1763,7 +1781,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         if (!currentPayload || !priceChartRef.current || userViewportClaimedRef.current) return;
         suppressEarlierLoad();
         candleRef.current?.priceScale().applyOptions({ autoScale: true });
-        if (viewportControlsOnly && initialFocusTime != null) {
+        if (preserveUserViewport && initialFocusTime != null) {
           fitAroundReference(priceChartRef.current, currentPayload.candles, {time:initialFocusTime},
             timeframe, chartSettingsRef.current.hideEmptyIntervals);
         } else if (initialFitMode === "all_loaded") {
@@ -1784,7 +1802,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       }, 20);
     } else {
       suppressEarlierLoad();
-      if (viewportControlsOnly) {
+      if (preserveUserViewport) {
         restoreViewport();
       } else if (earlierBarsPrepended && currentTimeRange) {
         priceChartRef.current.timeScale().setVisibleRange(currentTimeRange);
@@ -1793,11 +1811,11 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         priceChartRef.current.timeScale().setVisibleLogicalRange({ from: currentRange.from + shift, to: currentRange.to + shift });
       }
       drawCurrentRegions();
-      if (!viewportControlsOnly && currentPriceRange && !labeling) candleRef.current.priceScale().setVisibleRange(currentPriceRange);
+      if (!preserveUserViewport && currentPriceRange && !labeling) candleRef.current.priceScale().setVisibleRange(currentPriceRange);
       scheduleOverlayRedrawBurst();
     }
   }, [deferInitialFitUntilLoaded, effectiveChartSettings.hideEmptyIntervals, fitOnReferenceChange, initialFitMode, initialFocusTime,
-    loading, payload, reference, ticker, timeframe, viewportControlsOnly, viewportReferenceKey]);
+    loading, payload, reference, ticker, timeframe, preserveUserViewport, viewportReferenceKey]);
 
   useEffect(() => {
     if (!forecastCandleRef.current || !payload || (payload.timeframe && payload.timeframe !== timeframe)) return;
@@ -1849,7 +1867,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     const priceChart = priceChartRef.current;
     if (priceChart && priceRef.current) {
       const options = chartOptions(priceRef.current.clientWidth, priceRef.current.clientHeight, false, palette, chartSettingsRef.current, timeframe, true, alignLeftPriceScale, reserveRightPriceScale, fullBlockView ? 0.001 : undefined);
-      if (viewportControlsOnly) {
+      if (preserveUserViewport) {
         options.timeScale.barSpacing = priceChart.timeScale().options().barSpacing;
         options.layout.panes.enableResize = false;
       }
@@ -2254,6 +2272,9 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   }
 
   function cleanupChartRuntime() {
+    if (viewportCaptureFrame.current !== null) window.cancelAnimationFrame(viewportCaptureFrame.current);
+    viewportCaptureFrame.current = null;
+    draggingViewport.current = false;
     if (earlierLoadRetryRef.current !== null) {
       window.clearTimeout(earlierLoadRetryRef.current);
       earlierLoadRetryRef.current = null;
@@ -2432,20 +2453,30 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       className={`chart-shell${fullscreen ? " fullscreen" : ""}${fillHeight ? " fill-height" : ""}`}
       data-candle-count={payload?.candles.length ?? 0}
       onPointerDownCapture={(event) => {
-        if (!viewportControlsOnly && (event.target as HTMLElement).closest(".chart-pane-canvas")) claimViewportForUser(event.target);
+        if ((event.target as HTMLElement).closest(".chart-pane-canvas")) claimViewportForUser(event.target);
       }}
       onPointerMoveCapture={(event) => {
-        if (!viewportControlsOnly && event.buttons !== 0 && (event.target as HTMLElement).closest(".chart-pane-canvas")) {
-          scheduleScaleStabilization();
+        if (event.buttons !== 0 && (event.target as HTMLElement).closest(".chart-pane-canvas")) {
+          if (preserveUserViewport) {
+            draggingViewport.current = true;
+            captureUserViewport();
+          } else scheduleScaleStabilization();
         }
       }}
       onPointerCancelCapture={finishViewportInteraction}
       onPointerUpCapture={finishViewportInteraction}
       onWheelCapture={(event) => {
-        if (!viewportControlsOnly && (event.target as HTMLElement).closest(".chart-pane-canvas")) {
+        if ((event.target as HTMLElement).closest(".chart-pane-canvas")) {
           claimViewportForUser(event.target);
-          scheduleScaleStabilization();
+          if (preserveUserViewport) captureUserViewport();
+          else scheduleScaleStabilization();
           scheduleOverlayRedrawBurst();
+        }
+      }}
+      onDoubleClickCapture={(event) => {
+        if (preserveUserViewport && (event.target as HTMLElement).closest(".chart-pane-canvas")) {
+          claimViewportForUser(event.target);
+          captureUserViewport();
         }
       }}
       ref={shellRef}
