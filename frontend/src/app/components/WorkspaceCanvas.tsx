@@ -66,6 +66,7 @@ type WorkspaceWindowProps = {
   canvasTargets: WorkspaceCanvasTarget[];
   children: ReactNode;
   compact?: boolean;
+  stacked?: boolean;
   icon: ReactNode;
   id: WorkspaceWindowId;
   kind?: string;
@@ -242,6 +243,7 @@ export function WorkspaceWindow({
   canvasTargets,
   children,
   compact = false,
+  stacked = false,
   icon,
   id,
   kind,
@@ -267,7 +269,10 @@ export function WorkspaceWindow({
   const minimizedHeight = compact ? 24 : 44;
   const geometry = layout.fullscreen
     ? { bottom: edge, left: edge, right: fullscreenRightInset || edge, top: edge, zIndex: 1000 + layout.z }
-    : { height: layout.minimized ? minimizedHeight : (previewSize?.h ?? layout.h), left: layout.x, top: layout.y, width: previewSize?.w ?? layout.w, zIndex: layout.z };
+    : stacked ? { position: "relative" as const } : {
+      height: layout.minimized ? minimizedHeight : (previewSize?.h ?? layout.h),
+      left: layout.x, top: layout.y, width: previewSize?.w ?? layout.w, zIndex: layout.z,
+    };
   const style = {
     ...geometry,
     ...(linkColor ? { "--workspace-link-color": linkColor } : {}),
@@ -288,7 +293,7 @@ export function WorkspaceWindow({
   }
 
   function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (layout.fullscreen) return;
+    if (layout.fullscreen || stacked) return;
     if ((event.target as HTMLElement).closest("button, summary, input, select, textarea, a, [role='menu']")) return;
     onFocus(id);
     beginWorkspaceDrag(event, layout.x, layout.y, moveWindow);
@@ -324,12 +329,12 @@ export function WorkspaceWindow({
       style={style}
     >
       <div
-        aria-label={`Move ${title}. Use arrow keys to reposition; hold Shift for larger steps.`}
+        aria-label={stacked ? title : `Move ${title}. Use arrow keys to reposition; hold Shift for larger steps.`}
         className="workspace-window-header live-window-header"
-        onKeyDown={moveWithKeyboard}
-        onPointerDown={startDrag}
+        onKeyDown={stacked ? undefined : moveWithKeyboard}
+        onPointerDown={stacked ? undefined : startDrag}
         role="toolbar"
-        tabIndex={0}
+        tabIndex={stacked ? undefined : 0}
       >
         <div className="workspace-window-title live-window-title">
           {icon}
@@ -354,9 +359,9 @@ export function WorkspaceWindow({
           {onReset ? <button aria-label={`Reset ${title} to its default layout`} className="toolbar-button compact" onClick={() => onReset(id)} title="Reset container layout" type="button">
             <RotateCcw size={12} />
           </button> : null}
-          <button aria-label={layout.minimized ? `Restore ${title}` : `Minimize ${title}`} className="toolbar-button compact" onClick={() => onLayoutChange(id, { minimized: !layout.minimized })} title={layout.minimized ? "Restore from title bar" : "Minimize to title bar"} type="button">
+          {!stacked && <button aria-label={layout.minimized ? `Restore ${title}` : `Minimize ${title}`} className="toolbar-button compact" onClick={() => onLayoutChange(id, { minimized: !layout.minimized })} title={layout.minimized ? "Restore from title bar" : "Minimize to title bar"} type="button">
             {layout.minimized ? <PanelTopOpen size={12} /> : <Minus size={12} />}
-          </button>
+          </button>}
           <button aria-label={layout.fullscreen ? `Exit fullscreen ${title}` : `Fullscreen ${title}`} className="toolbar-button compact" onClick={() => onLayoutChange(id, { fullscreen: !layout.fullscreen, minimized: false })} title={layout.fullscreen ? "Exit fullscreen" : "Fullscreen"} type="button">
             {layout.fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
           </button>
@@ -366,7 +371,7 @@ export function WorkspaceWindow({
         </div>
       </div>
       {!layout.minimized ? <div className="workspace-window-body live-window-body">{children}</div> : null}
-      {!layout.minimized ? (
+      {!layout.minimized && !stacked ? (
         <button
           aria-label={`Resize ${title}. Use arrow keys to resize; hold Shift for larger steps.`}
           className="workspace-window-resize live-window-resize"

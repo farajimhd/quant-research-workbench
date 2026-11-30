@@ -180,7 +180,7 @@ function App() {
       {opened.map(id=>{
         const { title,icon:Icon }=CATALOG[id];
         const maximized=fullscreen===id;
-        if(compact) return <section className="review-stack" data-maximized={maximized} id={"review-panel-"+id} key={id}><header><Icon size={15}/>{title}
+        if(compact && id!=="origin-chart") return <section className="review-stack" data-maximized={maximized} id={"review-panel-"+id} key={id}><header><Icon size={15}/>{title}
           <div className="review-stack-actions">
             <button className="toolbar-button compact" aria-label={`${maximized?"Exit fullscreen":"Fullscreen"} ${title}`}
               onClick={()=>update(id,{fullscreen:!maximized,minimized:false})}>{maximized?<Minimize2 size={13}/>:<Maximize2 size={13}/>}</button>
@@ -189,7 +189,8 @@ function App() {
         </header><div className="review-panel-body">{renderPanel(id)}</div></section>;
         return <div key={id} className="review-window-frame" data-maximized={maximized}
           onPointerDownCapture={()=>raise(id)} onFocusCapture={()=>raise(id)}>
-          <WorkspaceWindow id={id} title={title} compact icon={<Icon size={15}/>} layout={layout(id)}
+          <WorkspaceWindow id={id} title={title} compact stacked={compact} icon={<Icon size={15}/>}
+            layout={compact ? {...layout(id),minimized:false} : layout(id)}
             canvasTargets={[]} canPopOut={false} meta={{status:runQuery.error?"stale":run?"ready":"idle",sourceLabel:"Local artifacts"}}
             onFocus={()=>raise(id)}
             onLayoutChange={(_,patch)=>update(id,patch)} onClose={()=>setOpened(v=>v.filter(k=>k!==id))}

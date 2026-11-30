@@ -2,6 +2,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
 import type { ChartPayload, ChartViewport } from "../shared/chart/app/components/ChartPanel";
+import { hasInconsistentRange } from "../shared/chart/app/components/ForecastCandleOverlay";
 import { integer, movesV2, number, pricesV2, useRead, type Detail, type Evaluation } from "./data";
 import type { Bucket } from "./Panels";
 
@@ -198,10 +199,17 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const observedBars = block.data?.[side];
   const observed = useMemo(() => {
     if (!observedBars) return null;
-    const bars = observedBars.flatMap(bar=>candle(bar.time,bar.ohlc).map(price=>({price,volume:bar.volume})));
+    // A missing observed candle must not remove its target clock from the forecast axis.
+    const unplotted_candle_times: number[] = [];
+    const bars = observedBars.flatMap(bar=>{
+      const prices = candle(bar.time,bar.ohlc);
+      if (!prices.length) unplotted_candle_times.push(bar.time);
+      return prices.map(price=>({price,volume:bar.volume}));
+    });
     const volumeColor = getComputedStyle(document.documentElement).getPropertyValue("--metric-accent-4").trim();
     return {
       candles:bars.map(bar=>bar.price),
+      unplotted_candle_times,
       volume:side==="trade" ? bars.map(bar=>({time:bar.price.time,value:bar.volume ?? NaN,color:volumeColor})) : [],
     };
   }, [observedBars,side,theme]);
@@ -211,24 +219,24 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   const firstTarget = visiblePath?.outcomes.find(row=>row.actual)?.actual?.time;
   const reference = useMemo(()=>inputEnd==null ? undefined :
     {time:inputEnd,label:"Last completed input bar"},[inputEnd]);
+  const forecast = useMemo(()=>(visiblePath?.outcomes ?? []).flatMap(row=>{
+    const [open=null,high=null,low=null,close=null] = row.predicted;
+    return row.actual ? [{time:row.actual.time,open,high,low,close}] : [];
+  }),[visiblePath]);
+  const inconsistent = forecast.filter(hasInconsistentRange).length;
   const payload = useMemo<ChartPayload|null>(() => {
     if (!observed) return null;
-    const color = getComputedStyle(document.documentElement).getPropertyValue("--metric-accent-4").trim();
     const outcomes = visiblePath?.outcomes ?? [];
-    const forecast = outcomes.flatMap(row=>row.actual ? candle(row.actual.time,row.predicted) : []);
-    const close = outcomes.flatMap(row=>row.actual && row.predicted[3]!=null ?
-      [{time:row.actual.time,value:row.predicted[3]}] : []);
     const errors = outcomes.flatMap(row=>row.actual && row.close_error!=null ?
       [{time:row.actual.time,value:row.close_error}] : []);
     return {
       timeframe:chartTimeframe, ...observed, regions:[], markers:[],
-      forecast_candles:series.forecast ? forecast.map(bar=>({...bar,color:"transparent",borderColor:color,wickColor:color})) : [],
-      overlay_series:predictionSaved && series.forecast ? [{column:"forecast",label:"Forecast close",style:"line",color,lineStyle:"dashed",
-        lineWidth:2,affectsPriceScale:true,data:close}] : [],
+      forecast_ohlc:series.forecast ? {candles:forecast,color:"var(--metric-accent-4)"} : undefined,
+      overlay_series:[],
       oscillator_series:predictionSaved && series.errors ? [{column:"error",label:"Forecast close error $",style:"histogram",
-        color:"var(--canvas-link-orange)",opacity:0.52,lineWidth:1,data:errors}] : [],
+        color:"var(--canvas-link-orange)",opacity:0.52,lineWidth:1,axisTitle:"",lastValueVisible:false,data:errors}] : [],
     };
-  },[observed,visiblePath,chartTimeframe,predictionSaved,series,theme]);
+  },[observed,visiblePath,chartTimeframe,predictionSaved,forecast,series]);
   return <div className="review-origin">
     <div className="review-ticker-toolbar">
       <label>Evaluation <select aria-label="Evaluation" value={scope}
@@ -258,7 +266,9 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         {!origins.length && <span role="status">No saved forecast origins for this block at this step.</span>}
         {origins.length>0 && chartTimeframe!==timeframe && !block.error && <span role="status">Loading {timeframe} candles…</span>}
         {predictionSaved ? <>
-          <label><input type="checkbox" checked={series.forecast} onChange={e=>setSeries({...series,forecast:e.target.checked})}/> Forecast candles and close</label>
+          <label><input type="checkbox" checked={series.forecast} onChange={e=>setSeries({...series,forecast:e.target.checked})}/>
+            <span className="review-forecast-candle-key" aria-hidden="true"/> Forecast OHLC</label>
+          {series.forecast && inconsistent>0 && <span>Dashed wick · {integer(inconsistent)} inconsistent OHLC ranges</span>}
           <label><input type="checkbox" checked={series.errors} onChange={e=>setSeries({...series,errors:e.target.checked})}/> Close errors</label>
         </> : <span className="review-muted">This evaluation saved trade forecasts only.</span>}
       </div>
@@ -269,7 +279,7 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
         showIndicatorControls={false} showSupervisionControls={false} showReferenceLine enableFullscreen={false}
         settingsStorageKey="experiment-review:forecast-chart" ticker={ticker ?? ""} timeframe={chartTimeframe}
         timeframes={frames} onTimeframeChange={setTimeframe} onTickerChange={()=>{}}
-        onVisibleColumnsChange={()=>{}} visibleColumns={["forecast","error"]} featureOptions={[]} indicatorOptions={[]}
+        onVisibleColumnsChange={()=>{}} visibleColumns={["error"]} featureOptions={[]} indicatorOptions={[]}
         toolbarActions={<div className="review-chart-nav">
           <div className="review-scope-buttons" role="group" aria-label="Candle type">
             {candleSides.map(value=><button key={value} type="button" aria-pressed={side===value}
@@ -304,10 +314,12 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
       </Suspense>
       {response.error && <p className="review-empty" role="status">{response.error}</p>}
       {visiblePath?.prediction_saved && <div className="review-table-scroll"><table className="review-table"><thead><tr>
-        {["Horizon","Target close (ET)","Actual close $","Forecast close $","Signed close error $"].map(label=><th key={label}>{label}</th>)}
+        {["Horizon","Target close (ET)","Actual close $","Forecast open $","Forecast high $","Forecast low $","Forecast close $","Signed close error $"].map(label=><th key={label}>{label}</th>)}
       </tr></thead><tbody>{visiblePath.outcomes.map(row=><tr key={row.horizon}><th>{timeframe} · {row.horizon}</th>
         <td>{row.actual ? clock.format(row.actual.time*1000) : "Unavailable"}</td>
-        <td>{number(row.actual?.ohlc[3],4)}</td><td>{number(row.predicted[3],4)}</td><td>{number(row.close_error,4)}</td>
+        <td>{number(row.actual?.ohlc[3],4)}</td>
+        {[0,1,2,3].map(field=><td key={field}>{number(row.predicted[field],4)}</td>)}
+        <td>{number(row.close_error,4)}</td>
       </tr>)}</tbody></table></div>}
     </>}
   </div>;

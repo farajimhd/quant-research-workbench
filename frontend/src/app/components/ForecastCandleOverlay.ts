@@ -1,0 +1,112 @@
+import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitive, Time } from "lightweight-charts";
+
+export type ForecastOHLC = {
+  time: number;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+};
+
+export function hasInconsistentRange({open,high,low,close}: ForecastOHLC) {
+  return (high!==null && low!==null && high<low)
+    || [open,close].some(price=>price!==null && (
+      (high!==null && high<price) || (low!==null && low>price)));
+}
+
+type Attachment = Parameters<NonNullable<ISeriesPrimitive<Time>["attached"]>>[0];
+
+export class ForecastCandleOverlay implements ISeriesPrimitive<Time> {
+  private attachment: Attachment | null = null;
+  private candles: readonly ForecastOHLC[] = [];
+  private color = "";
+
+  private readonly renderer: IPrimitivePaneRenderer = {
+    draw: target => {
+      if (!this.attachment) return;
+      const {chart,series} = this.attachment;
+      const scale = chart.timeScale();
+      target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
+        const width = Math.max(2, Math.min(14, scale.options().barSpacing * 0.55));
+        const y = (value: number | null) => value===null ? null : series.priceToCoordinate(value);
+        ctx.save();
+        ctx.strokeStyle = ctx.fillStyle = this.color;
+        for (const candle of this.candles) {
+          const x = scale.timeToCoordinate(candle.time as Time);
+          if (x===null || x < -width || x > mediaSize.width+width) continue;
+          const open = y(candle.open), high = y(candle.high), low = y(candle.low), close = y(candle.close);
+          const inconsistent = hasInconsistentRange(candle);
+          if (high!==null || low!==null) {
+            ctx.setLineDash(inconsistent ? [2,2] : []);
+            ctx.beginPath();
+            if (high!==null && low!==null) {
+              ctx.moveTo(x,high);
+              ctx.lineTo(x,low);
+            }
+            // Mark the exact extrema when the range cannot be drawn as an ordinary wick.
+            if (high!==null && (inconsistent || low===null)) {
+              ctx.moveTo(x,high);
+              ctx.lineTo(x+width/2,high);
+            }
+            if (low!==null && (inconsistent || high===null)) {
+              ctx.moveTo(x-width/2,low);
+              ctx.lineTo(x,low);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          if (open!==null && close!==null) {
+            const top = Math.min(open,close);
+            const height = Math.max(1,Math.abs(open-close));
+            ctx.globalAlpha = .30;
+            ctx.fillRect(x-width/2,top,width,height);
+            ctx.globalAlpha = 1;
+            ctx.strokeRect(x-width/2,top,width,height);
+          } else if (close!==null) {
+            ctx.beginPath();
+            ctx.arc(x,close,2,0,2*Math.PI);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      });
+    },
+  };
+
+  private readonly views: IPrimitivePaneView[] = [{ renderer:()=>this.renderer, zOrder:()=>"top" }];
+
+  attached(attachment: Attachment) {
+    this.attachment = attachment;
+  }
+
+  detached() {
+    this.attachment = null;
+  }
+
+  paneViews() {
+    return this.views;
+  }
+
+  setData(candles: readonly ForecastOHLC[], color: string) {
+    if (this.candles===candles && this.color===color) return;
+    this.candles = candles;
+    this.color = color;
+    this.attachment?.requestUpdate();
+  }
+
+  autoscaleInfo(start: number, end: number) {
+    const scale = this.attachment?.chart.timeScale();
+    if (!scale) return null;
+    let minValue = Infinity, maxValue = -Infinity;
+    for (const candle of this.candles) {
+      const index = scale.timeToIndex(candle.time as Time);
+      if (index===null || index<start || index>end) continue;
+      for (const price of [candle.open,candle.high,candle.low,candle.close]) {
+        if (price===null) continue;
+        minValue = Math.min(minValue,price);
+        maxValue = Math.max(maxValue,price);
+      }
+    }
+    return Number.isFinite(minValue) ? {priceRange:{minValue,maxValue}} : null;
+  }
+}

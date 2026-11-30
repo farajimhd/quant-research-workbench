@@ -27,6 +27,7 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
   height:max(215px, calc(var(--app-zoomed-viewport-height) - var(--review-maximized-controls, 224px))) !important;
 }
 .review-compact [data-maximized="true"] { --review-maximized-controls: 275px; }
+.review-compact .review-window-frame > .workspace-window { min-width:0; }
 .review-panel-body { padding:10px 12px; height:100%; min-width:0; overflow:auto; font-size:.82rem; }
 .review-panel-controls { margin-bottom:9px; gap:9px; }
 .review-evidence { color:var(--muted-foreground); border-bottom:1px solid var(--border); padding-bottom:8px; margin-bottom:5px; }
@@ -75,6 +76,10 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
 .review-origin > .review-ticker-toolbar strong { color:var(--foreground); font-size:1.1rem; }
 .review-origin .chart-reference-line { border-left-color:var(--muted-foreground); }
 .review-origin .chart-reference-line span { color:var(--foreground); background:var(--card); }
+.review-forecast-candle-key {
+  width:.65em; height:.95em; border:1px solid var(--metric-accent-4);
+  background:color-mix(in oklab, var(--metric-accent-4) 30%, transparent);
+}
 .review-heatmap td { padding:2px; }
 .review-heatmap button { font:inherit; color:inherit; width:100%; text-align:right; padding:2px 5px; border:1px solid transparent; background:transparent; border-radius:4px; cursor:pointer; }
 .review-heatmap button:disabled { color:var(--muted-foreground); cursor:default; }

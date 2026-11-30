@@ -1,6 +1,7 @@
 import {EMA_ACCELERATION_ID,EMA_ACCELERATION_KEY,emaAcceleration,emaPeriod,accelerationUnit,accelerationUnits,emaStates,type EmaState,type AccelerationUnit} from './emaAcceleration';
 import {ReactionBookPrimitive,useReactionBook} from './ReactionBook';
 import { ChartLabelOverlay, type ChartLabeling } from './ChartLabelOverlay';
+import { ForecastCandleOverlay, type ForecastOHLC } from "./ForecastCandleOverlay";
 import { positionReferenceSegments, tradeGuideSpan } from "./tradeGuideGeometry";
 import { strategyReferenceLabel, type StrategyReferenceSegment } from "../../features/canvas/strategyReferencePresentation";
 import { LevelReactionPrimitive, useLevelReaction } from "./LevelReaction";
@@ -696,6 +697,8 @@ export type ChartPayload = {
   timeframe?: string;
   candles: Candle[];
   forecast_candles?: Candle[];
+  forecast_ohlc?: { candles: readonly ForecastOHLC[]; color: string };
+  unplotted_candle_times?: readonly number[];
   volume: Array<{ time: number; value: number; color: string }>;
   overlay_series: ChartSeries[];
   oscillator_series: ChartSeries[];
@@ -1002,6 +1005,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
   const priceChartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const forecastCandleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const forecastOverlayRef = useRef<ForecastCandleOverlay | null>(null);
   const candleMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const indicatorSeriesRef = useRef<Map<string, AnySeriesApi>>(new Map());
@@ -1751,7 +1755,8 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     const currentRange = preserveViewport ? priceChartRef.current.timeScale().getVisibleLogicalRange() : null;
     const currentPriceRange = preserveViewport ? candleRef.current.priceScale().getVisibleRange() : null;
     const currentTimeRange = preserveViewport && earlierBarsPrepended ? priceChartRef.current.timeScale().getVisibleRange() : null;
-    const timeline = chartTimelineData(payload.candles, timeframe, chartSettingsRef.current.hideEmptyIntervals, payload.timeline_events);
+    const timeline = chartTimelineData(payload.candles, timeframe, chartSettingsRef.current.hideEmptyIntervals,
+      payload.timeline_events,payload.unplotted_candle_times);
     const previousTimeline = previousTimelineRef.current;
     const previousLast = previousTimeline.at(-1)?.time;
     const appended = previousLast === undefined ? 0 : timeline.filter((bar) => bar.time > previousLast).length;
@@ -1783,7 +1788,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         candleRef.current?.priceScale().applyOptions({ autoScale: true });
         if (preserveUserViewport && initialFocusTime != null) {
           fitAroundReference(priceChartRef.current, currentPayload.candles, {time:initialFocusTime},
-            timeframe, chartSettingsRef.current.hideEmptyIntervals);
+            timeframe, chartSettingsRef.current.hideEmptyIntervals, previousTimelineRef.current);
         } else if (initialFitMode === "all_loaded") {
           priceChartRef.current.timeScale().fitContent();
         } else if (reference) {
@@ -1823,6 +1828,22 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
       [...(payload.forecast_candles ?? [])].sort((left, right) => left.time - right.time) as unknown as RendererDatum[],
       `forecast-candles:${timeframe}`);
   }, [payload, timeframe]);
+
+  useEffect(() => {
+    const series = candleRef.current;
+    if (!series || (payload?.timeframe && payload.timeframe !== timeframe)) return;
+    const forecast = payload?.forecast_ohlc;
+    if (!forecast) {
+      if (forecastOverlayRef.current) series.detachPrimitive(forecastOverlayRef.current);
+      forecastOverlayRef.current = null;
+      return;
+    }
+    if (!forecastOverlayRef.current) {
+      forecastOverlayRef.current = new ForecastCandleOverlay();
+      series.attachPrimitive(forecastOverlayRef.current);
+    }
+    forecastOverlayRef.current.setData(forecast.candles,resolveChartColor(forecast.color));
+  }, [payload?.forecast_ohlc, payload?.timeframe, themeSignature, timeframe]);
 
   useEffect(() => {
     if (!fitOnReferenceChange || !priceChartRef.current || !payload?.candles.length || !reference || userViewportClaimedRef.current) return;
@@ -2344,6 +2365,7 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
     priceChartRef.current = null;
     candleRef.current = null;
     forecastCandleRef.current = null;
+    forecastOverlayRef.current = null;
     volumeRef.current = null;
     indicatorSeriesRef.current.clear();
     indicatorSourceRef.current.clear();
@@ -2623,7 +2645,14 @@ const ChartPanelCore = forwardRef<ChartPanelHandle, ChartPanelProps>(({
         </button>
         <span className="toolbar-divider" />
         <button aria-label={latestRangeActionLabel(timeframe)} className="toolbar-button" type="button" title={latestRangeActionLabel(timeframe)} onClick={() => executeViewportCommand(() => fitLatestSession(priceChartRef.current, fitCandles(payload), timeframe, chartSettingsRef.current.hideEmptyIntervals))}><CalendarDays size={15} /></button>
-        <button aria-label={centerLabel} className="toolbar-button" type="button" title={centerLabel} onClick={() => executeViewportCommand(() => centerReferenceOrLatest(priceChartRef.current, fitCandles(payload), reference, timeframe, undefined, chartSettingsRef.current.hideEmptyIntervals))}><AlignCenterHorizontal size={15} /></button>
+        <button aria-label={centerLabel} className="toolbar-button" type="button" title={centerLabel}
+          onClick={() => executeViewportCommand(() => {
+            const candles = fitCandles(payload);
+            const hideEmpty = chartSettingsRef.current.hideEmptyIntervals;
+            if (preserveUserViewport && reference) {
+              fitAroundReference(priceChartRef.current, candles, reference, timeframe, hideEmpty, previousTimelineRef.current);
+            } else centerReferenceOrLatest(priceChartRef.current, candles, reference, timeframe, undefined, hideEmpty);
+          })}><AlignCenterHorizontal size={15} /></button>
         <button aria-label={resetViewLabel} className="toolbar-button" type="button" title={resetViewLabel}
           onClick={() => executeViewportCommand(() => {
             if (fullBlockView) priceChartRef.current?.timeScale().fitContent();
@@ -5478,15 +5507,16 @@ function candleDataForTimeframe(candles: Candle[], timeframe: string): CandleSer
   return data;
 }
 
-function chartTimelineData(candles: Candle[], timeframe: string, hideEmptyIntervals = true, events: ChartTimelineEvent[] = []): CandleSeriesDatum[] {
+function chartTimelineData(candles: Candle[], timeframe: string, hideEmptyIntervals = true,
+  events: ChartTimelineEvent[] = [], unplottedTimes: readonly number[] = []): CandleSeriesDatum[] {
   const data = hideEmptyIntervals
     ? [...candles].sort((left, right) => left.time - right.time)
     : candleDataForTimeframe(candles, timeframe);
-  if (!events.length) return data;
+  if (!events.length && !unplottedTimes.length) return data;
   const occupiedTimes = new Set(data.map((item) => Number(item.time)));
-  const anchors = events
-    .filter((event) => Number.isFinite(event.time) && !occupiedTimes.has(event.time))
-    .map((event) => ({ time: event.time }));
+  const anchors = [...new Set([...unplottedTimes,...events.map(event=>event.time)])]
+    .filter(time=>Number.isFinite(time) && !occupiedTimes.has(time))
+    .map(time=>({time}));
   return [...data, ...anchors].sort((left, right) => Number(left.time) - Number(right.time));
 }
 
@@ -6521,7 +6551,8 @@ function centerReferenceOrLatest(target: ChartRangeTarget, candles: Candle[], re
   centerLatest(target, candles, timeframe, hideEmptyIntervals);
 }
 
-function fitAroundReference(target: ChartRangeTarget, candles: Candle[], reference: ChartReference, timeframe: string, hideEmptyIntervals = true) {
+function fitAroundReference(target: ChartRangeTarget, candles: Candle[], reference: ChartReference, timeframe: string,
+  hideEmptyIntervals = true, timeline = chartTimelineData(candles, timeframe, hideEmptyIntervals)) {
   const charts = chartRangeTargets(target);
   const chart = charts[0];
   if (!chart || !candles.length) return;
@@ -6530,7 +6561,6 @@ function fitAroundReference(target: ChartRangeTarget, candles: Candle[], referen
     fitInitialRange(chart, candles, timeframe, "default", hideEmptyIntervals);
     return;
   }
-  const timeline = chartTimelineData(candles, timeframe, hideEmptyIntervals);
   const referenceIndex = nearestTimelineIndex(timeline, referenceTime);
   const startIndex = typeof reference.startTime === "number" ? nearestTimelineIndex(timeline, reference.startTime) : referenceIndex;
   const endIndex = typeof reference.endTime === "number" ? nearestTimelineIndex(timeline, reference.endTime) : referenceIndex;
