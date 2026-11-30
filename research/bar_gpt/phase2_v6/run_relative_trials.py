@@ -21,7 +21,7 @@ from .eligible_data import load_eligible_release
 from .mixed_data import MixedRelease
 from .model import BarForecast, ConsistencyGradients
 from .relative_targets import RelativeEvaluation, RelativeGradients, TrialEvaluation, center_readout, output_layout
-from .run_eligible import LAPTOP_RUNTIME, parent_state
+from .run_eligible import laptop_preflight, parent_state
 
 
 ABS = "absolute"
@@ -145,11 +145,7 @@ def main():
     args.profile_sessions, args.forecast_evidence = 0, False
     args.loss_weights = v5.LossWeights(**before["loss_weights"])
     args.consistency_weight = before["cross_timeframe"]["weight"]
-    v5.preflight(args, runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
-                 desktop_names=("lockapp.exe", "nvidia overlay.exe", "chrome.exe", "notepad.exe", "xboxidp.exe"),
-                 desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
-                                r"c:\windows\immersivecontrolpanel\systemsettings.exe",
-                                str(Path(os.environ["LOCALAPPDATA"])/"Programs/Microsoft VS Code/Code.exe").lower()))
+    laptop_preflight(args)
     with v5.lease(opt.output):
         if torch.cuda.mem_get_info()[0] < 16 * 2**30:
             raise RuntimeError("Expected at least 16 GiB of available GPU memory")

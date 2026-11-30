@@ -32,6 +32,15 @@ FLOOR = 1e-6
 VERSION = "phase2-v6-eligible-local20"
 
 
+def laptop_preflight(args):
+    v5.preflight(args, runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
+                 desktop_names=("lockapp.exe", "nvidia overlay.exe", "rtkuwp_rs5.exe", "chrome.exe",
+                                "notepad.exe", "xboxidp.exe"),
+                 desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
+                                r"c:\windows\immersivecontrolpanel\systemsettings.exe",
+                                str(Path(os.environ["LOCALAPPDATA"])/"Programs/Microsoft VS Code/Code.exe").lower()))
+
+
 def parent_state(root):
     if not (root/"STOP").is_file() or read(root/"progress.json")["state"] != "stopped":
         raise ValueError("Expected the verified, stopped V6 parent")
@@ -241,12 +250,7 @@ def main():
         args.workers, args.session_lanes = opt.workers, opt.session_lanes
         args.mixed_sessions = opt.mixed_sessions
     mix = getattr(args,"mixed_sessions",1)
-    v5.preflight(args, runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
-                 desktop_names=("lockapp.exe", "nvidia overlay.exe", "rtkuwp_rs5.exe", "chrome.exe",
-                                "notepad.exe", "xboxidp.exe"),
-                 desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
-                                r"c:\windows\immersivecontrolpanel\systemsettings.exe",
-                                str(Path(os.environ["LOCALAPPDATA"])/"Programs/Microsoft VS Code/Code.exe").lower()))
+    laptop_preflight(args)
     with v5.lease(output):
         if torch.cuda.mem_get_info()[0] < 16 * 2**30:
             raise RuntimeError("Expected at least 16 GiB of available GPU memory")
