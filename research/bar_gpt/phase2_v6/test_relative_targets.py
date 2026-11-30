@@ -5,6 +5,7 @@ from torch import nn
 
 from ..phase0_v7.transforms import coordinates, decode
 from ..phase2_v5.model import Forecast, SLOTS
+from ..phase2_v5.schedule import cosine_by_pass
 from .model import BarForecast
 from .relative_targets import LINK_CENTER, PRICE, RelativeReadout, center_readout, output_layout
 
@@ -49,3 +50,9 @@ def test_projection_centers_only_repurposed_coordinate_weights():
     keep = [index for index in range(18) if index not in PRICE]
     torch.testing.assert_close(after[..., keep], before[..., keep], atol=1e-6, rtol=1e-5)
     torch.testing.assert_close(after[..., list(PRICE)], torch.zeros_like(after[..., list(PRICE)]), atol=1e-6, rtol=0)
+
+
+def test_cosine_training_starts_and_ends_at_requested_rates():
+    rates = [cosine_by_pass(1e-6, 1e-5, index, 20) for index in range(20)]
+    assert rates[0] == 1e-6 and rates[-1] == 1e-5
+    assert all(previous < current for previous, current in zip(rates, rates[1:]))

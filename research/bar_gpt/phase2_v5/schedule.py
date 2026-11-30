@@ -13,13 +13,16 @@ UNIQUE_PASSES = 20
 UNIQUE_FLOOR = 5e-7
 
 
-def cosine_by_pass(peak, floor, pass_index, passes):
+def cosine_by_pass(start, end, pass_index, passes):
     """A constant rate within a pass, including both requested endpoints."""
-    if passes < 2 or not 0 <= pass_index < passes or not 0 < floor <= peak:
+    if (passes < 2 or not 0 <= pass_index < passes
+            or not all(math.isfinite(rate) and rate > 0 for rate in (start, end))):
         raise ValueError("Invalid pass cosine schedule")
+    if pass_index == 0:
+        return start
     if pass_index == passes - 1:
-        return floor
-    return floor + (peak - floor) * (1 + math.cos(math.pi * pass_index / (passes - 1))) / 2
+        return end
+    return end + (start - end) * (1 + math.cos(math.pi * pass_index / (passes - 1))) / 2
 
 
 def cosine_rate(peak, pass_index, consumed, total, *, unique=False):

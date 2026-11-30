@@ -288,6 +288,8 @@ class Store:
         final = reports.get("validation", {})
         model = manifest.get("model")
         data = (model.get("data") or {}) if isinstance(model, dict) else {}
+        target_policy = model.get("relative_targets") if isinstance(model, dict) else None
+        schedule = model.get("schedule") if isinstance(model, dict) else None
         split = [row for row in data.get("split_counts", []) if row.get("split") == 1]
         n_sessions = sum(row.get("sessions",0) for row in split) if split else final.get("sessions")
         n_origins = sum(row.get("eligible",0) for row in split) if split else final.get("origins")
@@ -312,6 +314,8 @@ class Store:
             eval_scope=latest[0], evaluation=latest[1], eval_eta=eta(n_origins,latest[1].get("origins_per_second")),
             validation_state=val_state, validation_sessions=n_sessions,
             validation_done=confirmed if val_state=="running" else None,
+            target_policy=target_policy,
+            lr_schedule=schedule if target_policy else None,
         )
         return result
 

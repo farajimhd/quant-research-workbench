@@ -133,9 +133,11 @@ def teacher_for(args):
                      "calibration_sha256": contract["calibration_sha256"]}
 
 
-def predict(model, teacher, windows, args):
+def predict(model, teacher, windows, args, *, coordinate_only=False):
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=args.head_bf16):
         encoded = model(windows)
+    if coordinate_only:
+        return teacher.decode(encoded.float(), coordinate_only=True)
     return teacher.decode(encoded.float())
 
 

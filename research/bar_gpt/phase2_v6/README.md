@@ -20,6 +20,16 @@ Each arm validates at start, halfway, and at its matched update limit. The
 campaign comparison records speed, price-band errors, directional accuracy,
 spread and activity errors, cross-timeframe disagreement, and anchor coverage.
 
+For a fresh full run use `run_eligible --relative-targets --parent <stopped-v6> --eligibility <sealed-index> --output <new-run> --source-revision <commit>`.
+The selected combination uses raw price ratios and transformed coordinate
+ratios for activity. It retains the V6 shape, loss weights, masks, frozen
+teacher, and certified input population. Only repurposed output rows start at
+zero moves. Optimizer, pass count, and data cursor start fresh. The cosine rate
+changes once per pass, from 1e-6 on pass 1 to 1e-5 on pass 20. Forecast evidence
+and ordinary price metrics use the decoded absolute values. Pass
+`--profile-sessions 32 --compare-loaders 8:2 12:3 8:3 8:2` in a separate
+runtime for a matched profile. Continue the same full run with `--resume`.
+
 ## Aligned cross-timeframe objective
 
 Fork a stopped eligible mixed-session run into a new directory using

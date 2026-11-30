@@ -24,6 +24,7 @@ from .model import (BarForecast, CachedEvaluation, CachedGradients, ConsistencyE
 from .data import BarSession, ConsistencySession
 from .mixed_data import MixedRelease
 from .run_train import LAPTOP_RUNTIME, read
+from .relative_targets import RelativeEvaluation, RelativeGradients, center_readout, output_layout
 
 
 PASSES = 20
@@ -65,19 +66,20 @@ def train_state(model, optimizer, contract):
                 pass_index=0, pass_origins=0, schedule_candidates=0)
 
 
-def benchmark(args, units, teacher, model, optimizer, saved, sample, choices):
-    active = units.order_for_pass(0)
+def benchmark(args, units, teacher, model, optimizer, saved, sample, choices, *, training=None,
+              session_type=BarSession, gradients_type=CachedGradients, evaluation_type=CachedEvaluation):
+    active = (training if training is not None else units).order_for_pass(0)
     rows = []
     baseline = None
     for workers, lanes in choices:
         args.workers, args.session_lanes = workers, lanes
         torch.cuda.reset_peak_memory_stats()
         result = v5.train_pass(args, active, teacher, model, optimizer, saved["contract"], saved=saved,
-                               session_type=BarSession, gradients_type=CachedGradients, training_sample=sample)
+                               session_type=session_type, gradients_type=gradients_type, training_sample=sample)
         state = state_hash(dict(model=model.state_dict(), optimizer=optimizer.state_dict()))
-        engine = CachedEvaluation(model, teacher, args)
+        engine = evaluation_type(model, teacher, args)
         report = v5.evaluate(units, model, teacher, args, args.eval_sessions,
-                             evaluation=engine, session_type=BarSession)
+                             evaluation=engine, session_type=session_type)
         if report is None:
             raise InterruptedError("Benchmark evaluation stopped")
         comparable = {k:v for k,v in report.items() if k not in ("seconds", "origins_per_second")}
@@ -214,6 +216,8 @@ def main():
     cli.add_argument("--mixed-sessions", type=int, default=1, choices=(1,4,8))
     cli.add_argument("--compare-mixed", nargs="+", metavar="MIX:WORKERS:LANES")
     cli.add_argument("--consistency-weight", type=float, help="Fork a stopped eligible run with aligned OHLC supervision")
+    cli.add_argument("--relative-targets", action="store_true",
+                     help="Start a fresh 20-pass raw price ratio and activity coordinate ratio run")
     opt = cli.parse_args()
     if (opt.resume and opt.profile_sessions or not opt.resume and not opt.eligibility
             or not 1 <= opt.workers <= 32 or not 1 <= opt.session_lanes <= 4
@@ -221,6 +225,8 @@ def main():
         cli.error("Invalid resume, eligibility or bounded loader settings")
     output = opt.output.resolve()
     fork = opt.consistency_weight is not None
+    if opt.relative_targets and (opt.resume or fork or opt.compare_mixed):
+        cli.error("Relative targets require a stopped parent and a fresh optimizer and cursor")
     if fork and (opt.resume or opt.compare_mixed or not math.isfinite(opt.consistency_weight)
                  or opt.consistency_weight <= 0 or (output/"manifest.json").exists()
                  or (output/"checkpoint_last.pt").exists()):
@@ -232,23 +238,37 @@ def main():
     else:
         config, parent, origin = parent_state(opt.parent.resolve())
     previous = config["execution_model"]
+    relative_policy = previous.get("relative_targets") if opt.resume else None
+    if opt.relative_targets:
+        if "cross_timeframe" not in previous or not previous.get("optimizer_batches"):
+            cli.error("Relative targets require a cross-timeframe V6 parent with mixed sessions")
+        relative_policy = dict(version="last-completed-by-timeframe-v1", price="raw-ratio",
+                               activity="coord-ratio", shape="absolute")
+    if not opt.resume and previous.get("relative_targets"):
+        cli.error("Resume a relative-target checkpoint with --resume")
     args = argparse.Namespace(**config["arguments"])
     for key in ("teacher", "calibration", "unique_release"):
         setattr(args,key,Path(getattr(args,key)).resolve())
     args.eligibility = Path(args.eligibility if opt.resume else opt.eligibility).resolve()
     args.loss_weights = v5.LossWeights(**previous["loss_weights"])
-    consistency_policy = previous.get("cross_timeframe") if opt.resume else None
+    consistency_policy = previous.get("cross_timeframe") if opt.resume or relative_policy else None
     if fork:
         consistency_policy = dict(version="aligned-trade-ohlc-v1", weight=opt.consistency_weight)
     args.consistency_weight = consistency_policy["weight"] if consistency_policy else 0.
     args.source_revision, args.output = opt.source_revision, output
     args.resume = output/"checkpoint_last.pt" if opt.resume else None
     args.passes, args.learning_rate, args.pass_cosine_floor = PASSES, PEAK, FLOOR
+    if relative_policy:
+        if not consistency_policy or not args.loss_weights.uses_anchor:
+            cli.error("Relative targets require the prior anchor and consistency objectives")
+        args.relative_modes = output_layout(relative_policy["price"], relative_policy["activity"], relative_policy["shape"])
+        args.learning_rate, args.pass_cosine_floor = 1e-6, 1e-5
     args.component_logging, args.fine_move_diagnostics, args.forecast_evidence = True, 2, True
     args.profile_sessions = opt.profile_sessions
     if not opt.resume and not fork:
         args.workers, args.session_lanes = opt.workers, opt.session_lanes
-        args.mixed_sessions = opt.mixed_sessions
+        if not relative_policy:
+            args.mixed_sessions = opt.mixed_sessions
     mix = getattr(args,"mixed_sessions",1)
     laptop_preflight(args)
     with v5.lease(output):
@@ -269,17 +289,22 @@ def main():
             merged_hash = v5.digest(dict(parent=base_hash, eligibility=units.index.seal["hash"]))
             data = dict(release, hash=merged_hash, parent_hash=base_hash, eligibility=units.index.seal["hash"],
                         split_counts=coverage)
-            schedule = dict(kind="cosine_once_per_completed_pass", passes=PASSES, start=PEAK, end=FLOOR,
+            schedule = dict(kind="cosine_once_per_completed_pass", passes=PASSES,
+                            start=args.learning_rate, end=args.pass_cosine_floor,
                             candidates_per_pass=args.pass_origins_total)
             contract = dict(previous, version=VERSION, source=previous["source"] if opt.resume else opt.source_revision,
                             data=data, schedule=schedule, warm_start=origin)
             if consistency_policy:
                 contract["cross_timeframe"] = consistency_policy
+            if relative_policy:
+                contract["relative_targets"] = relative_policy
+                if data["hash"] != previous["data"]["hash"]:
+                    raise ValueError("Relative targets must reuse the parent's certified eligible data")
             if mix>1:
                 contract["optimizer_batches"] = dict(policy="mixed-sessions-v1", sessions=mix, locality=args.locality)
             training = MixedRelease(units,mix,args.batch_size) if mix>1 else units
             model = BarForecast(v5.Forecast()).cuda()
-            optimizer = torch.optim.AdamW(model.parameters(), lr=PEAK, fused=True)
+            optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, fused=True)
             checkpoint = output/"checkpoint_last.pt"
             if opt.resume or fork:
                 if fork:
@@ -299,13 +324,24 @@ def main():
                     raise ValueError("Resume cursor differs from the eligible population")
             else:
                 model.load_state_dict(parent["model"])
+                if relative_policy:
+                    center_readout(model, teacher, args.relative_modes)
                 saved = train_state(model, optimizer, contract)
                 if args.profile_sessions:
                     # state_dict tensors alias parameters until copied off device.
                     saved["model"] = {key:value.detach().cpu().clone() for key,value in saved["model"].items()}
                 else:
                     v5.save_checkpoint(checkpoint,saved)
+            if fork or opt.relative_targets:
+                # Preserve the completed census of the same eligible population.
+                for name in ("training-target-distribution-v2.json", "ticker-symbols.json"):
+                    path = opt.parent.resolve()/name
+                    if path.is_file():
+                        copyfile(path, output/name)
             sample = subset(units)
+            session_type = ConsistencySession if consistency_policy else BarSession
+            gradients_type = RelativeGradients if relative_policy else ConsistencyGradients if consistency_policy else CachedGradients
+            evaluation_type = RelativeEvaluation if relative_policy else ConsistencyEvaluation if consistency_policy else CachedEvaluation
             if args.profile_sessions:
                 if fork:
                     profile_consistency(args, training, units, teacher, model, optimizer, saved)
@@ -319,32 +355,25 @@ def main():
                 choices = [tuple(map(int, choice.split(":"))) for choice in opt.compare_loaders]
                 if any(not 1 <= w <= 32 or not 1 <= l <= 4 for w,l in choices):
                     raise ValueError("Invalid benchmark workers or lanes")
-                benchmark(args, units, teacher, model, optimizer, saved, sample, choices)
+                benchmark(args, units, teacher, model, optimizer, saved, sample, choices,
+                          training=training if relative_policy else None, session_type=session_type,
+                          gradients_type=gradients_type, evaluation_type=evaluation_type)
                 return
             if fork:
-                # The completed census depends on the unchanged data and can
-                # be reused. Evaluation and model quality have a new identity.
-                for name in ("training-target-distribution-v2.json", "ticker-symbols.json"):
-                    path = opt.parent.resolve()/name
-                    if path.is_file():
-                        copyfile(path, output/name)
                 v5.save_checkpoint(checkpoint, saved)
             if opt.ticker_symbols:
                 from ..phase2_v5.evidence import read_symbols
                 v5.write_json(output/"ticker-symbols.json", read_symbols(opt.ticker_symbols))
             report_config = dict(model=contract, execution_model=contract, execution_source=args.source_revision,
                                  arguments=vars(args), warm_start=origin, reporting="local", wandb_upload_files=False,
-                                 execution_host="ROG835", panel_title=("Phase 2 V6 · cross-timeframe"
+                                 execution_host="ROG835", panel_title=("Phase 2 V6 · anchored ratios" if relative_policy else "Phase 2 V6 · cross-timeframe"
                                      if consistency_policy else "Phase 2 V6 · eligible origins"),
                                  training_sample_hash=v5.digest(sample.rows["path"].to_list()))
             v5.write_json(output/"manifest.json", json.loads(json.dumps(report_config, default=str)))
             reporter = v5.Reporter(output, report_config, mode="disabled", project="disabled", upload_files=False)
-            session_type = ConsistencySession if consistency_policy else BarSession
-            gradients_type = ConsistencyGradients if consistency_policy else CachedGradients
-            evaluation_type = ConsistencyEvaluation if consistency_policy else CachedEvaluation
             try:
                 reporter.update(epoch=saved["pass_index"]+1, epochs=PASSES, step=saved["step"], done=saved["windows"],
-                                learning_rate=v5.cosine_by_pass(PEAK,FLOOR,saved["pass_index"],PASSES),
+                                learning_rate=v5.cosine_by_pass(args.learning_rate,args.pass_cosine_floor,saved["pass_index"],PASSES),
                                 pass_origins_done=saved["schedule_candidates"], pass_origins_total=args.pass_origins_total)
                 status = "stopped"
                 if opt.resume and saved["step"] or initial_reviews(

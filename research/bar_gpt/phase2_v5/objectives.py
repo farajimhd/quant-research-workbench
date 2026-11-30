@@ -103,7 +103,9 @@ def structural_terms(out, logs, valid, anchors, weights, encoded_targets):
     if weights.uses_anchor:
         anchor_logs, anchor_valid = anchors
         anchor_logs = torch.where(anchor_valid, anchor_logs, 0)
-        anchor_code, anchor_code_valid = coordinates(anchor_logs, anchor_valid)
+        encoded_anchor = out.get("encoded_anchor")
+        anchor_code, anchor_code_valid = (coordinates(anchor_logs, anchor_valid)
+                                         if encoded_anchor is None else encoded_anchor)
         (_, ah, al, ac, aa), (_, ahv, alv, acv, aav) = candle_fields(
             anchor_logs, anchor_code, anchor_valid, anchor_code_valid)
         close_move = relative_direction(pc, c, ac, cv & acv, .001)
@@ -119,7 +121,9 @@ LOSS_COMPONENTS = ("price", "activity", "coordinate", "direction", "from_last", 
 def forecast_objective(decoder, out, logs, valid, weights, anchors=None, *, return_original=False,
                        return_components=False):
     structural = bool(weights.direction or weights.range or weights.ohlc or weights.from_last)
-    encoded_targets = coordinates(torch.where(valid, logs, 0), valid) if structural else None
+    encoded_targets = out.get("encoded_targets")
+    if encoded_targets is None and structural:
+        encoded_targets = coordinates(torch.where(valid, logs, 0), valid)
     base = objective(decoder, out, logs, valid, price=weights.price, activity=weights.activity,
                      coordinate=weights.coordinate, encoded_targets=encoded_targets, return_original=return_original,
                      return_components=return_components)

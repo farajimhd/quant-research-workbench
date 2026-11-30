@@ -112,7 +112,7 @@ class Autoencoder(nn.Module):
             outputs.append(self.readout(self.blocks(self.stem(chunk))))
         return torch.cat(outputs).reshape(*shape, self.config.embedding)
 
-    def decode(self, embedding):
+    def decode(self, embedding, *, coordinate_only=False):
         """FP32 affine readout and inverse; no inputs other than the embedding.
 
         The fixed calibration buffers are training-population constants, not per-bar
@@ -121,6 +121,8 @@ class Autoencoder(nn.Module):
         with torch.autocast(device_type=embedding.device.type, enabled=False):
             normalized = self.decoder(embedding.float())
             code = normalized * self.scale[:18] + self.mean[:18]
+            if coordinate_only:
+                return dict(normalized=normalized, code=code)
             logs = decode(code)
         return dict(normalized=normalized, code=code, logs=logs)
 

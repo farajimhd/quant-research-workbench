@@ -1,11 +1,13 @@
 """Origin-anchored V6 output coordinates and matched decoder initialization."""
 import math
+from itertools import accumulate
 
 import torch
 from torch.nn import functional as F
 
 from ..phase0_v7.transforms import coordinates, decode
-from ..phase2_v5.model import SLOTS
+from ..phase2_v5.model import HORIZONS, SLOTS
+from ..phase2_v5.run_train import predict
 from .model import ConsistencyEvaluation, ConsistencyGradients
 
 
@@ -58,13 +60,18 @@ class RelativeReadout:
         self.active = torch.tensor([mode != "absolute" for mode in modes], device=device)
         self.raw_ratio = torch.tensor([mode == "raw-ratio" for mode in modes], device=device)
         self.coord_ratio = torch.tensor([mode == "coord-ratio" for mode in modes], device=device)
+        self.anchor_slots = torch.tensor(list(accumulate((0, *HORIZONS[:-1]))), device=device)
+        self.slot_frame = torch.tensor([frame for frame, width in enumerate(HORIZONS) for _ in range(width)],
+                                       device=device)
         # Fixed units keep the comparison reproducible across price bands. They
         # set loss/gradient scales, without clipping valid moves or targets.
         self.units = torch.tensor([.01 if j in PRICE else .001 if j in SHAPE else 1.
                                    for j in range(18)], device=device)
 
-    def reference(self, logs, valid):
+    def reference(self, logs, valid, *, include_encoded=False):
         code, observed = coordinates(torch.where(valid, logs, 0), valid)
+        encoded = (code, observed)
+        observed = observed.clone()
         # A filled close is useful for shape algebra, but cannot serve as an
         # actually observed price anchor. Missing anchors use the frozen center.
         observed[..., 0] = valid[..., 3]
@@ -73,10 +80,18 @@ class RelativeReadout:
         anchor = torch.where(observed, code, self.mean)
         near_zero = self.coord_ratio & (anchor.abs() < NEAR_ZERO)
         divisor = torch.where(self.coord_ratio & ~near_zero, anchor, 1.)
-        return anchor, divisor, observed, near_zero
+        result = (anchor, divisor, observed, near_zero)
+        return (*result, encoded) if include_encoded else result
 
     def decode(self, output, anchor_logs, anchor_valid):
-        anchor, divisor, observed, near_zero = self.reference(anchor_logs, anchor_valid)
+        # Every horizon of a timeframe shares the same last completed bar.
+        # Construct its nonlinear coordinates once, then broadcast the result.
+        anchor, divisor, observed, near_zero, encoded = self.reference(
+            anchor_logs.index_select(1, self.anchor_slots), anchor_valid.index_select(1, self.anchor_slots),
+            include_encoded=True)
+        anchor, divisor, observed, near_zero = (
+            value.index_select(1, self.slot_frame) for value in (anchor, divisor, observed, near_zero))
+        encoded = tuple(value.index_select(1, self.slot_frame) for value in encoded)
         prediction = output["normalized"] * self.units
         # A raw ratio must be above -1. Use a smooth positive link rather than
         # clipping a forecast or excluding a valid target.
@@ -86,10 +101,11 @@ class RelativeReadout:
         ratio = torch.where(self.raw_ratio, multiplier.expm1(), prediction)
         return dict(code=code, logs=decode(code), normalized=(code-self.mean)/self.scale,
                     relative=ratio, anchor=anchor, divisor=divisor, reference_observed=observed,
-                    near_zero=near_zero)
+                    near_zero=near_zero, encoded_anchor=encoded)
 
     def add_coordinate_error(self, output, logs, valid):
         target, observed = coordinates(torch.where(valid, logs, 0), valid)
+        output["encoded_targets"] = (target, observed)
         # Only raw-ratio coordinates require expm1. Other channels never see
         # that operation's dynamic range, even in graph-padded batches.
         difference = target - output["anchor"]
@@ -108,7 +124,8 @@ class RelativeOutput:
         self.relative = RelativeReadout(teacher, args.relative_modes)
 
     def forecast(self, inputs, anchors):
-        return self.relative.decode(super().forecast(inputs, anchors), *anchors[:2])
+        coordinates_only = predict(self.model, self.teacher, inputs, self.args, coordinate_only=True)
+        return self.relative.decode(coordinates_only, *anchors[:2])
 
 
 class RelativeGradients(RelativeOutput, ConsistencyGradients):

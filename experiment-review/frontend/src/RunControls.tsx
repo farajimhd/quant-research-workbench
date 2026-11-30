@@ -131,6 +131,8 @@ type Status = {
   next_step?: number; next_eta?: number; eval_eta?: number; eval_scope?: string;
   evaluation?: { step?: number; origins?: number; loss?: number; origins_per_second?: number; seconds?: number };
   validation_state?: string; validation_sessions?: number; validation_done?: number;
+  target_policy?: { version: string; price: string; activity: string; shape: string } | null;
+  lr_schedule?: { start: number; end: number } | null;
 };
 
 const duration = (seconds?: number | null) => {
@@ -210,6 +212,12 @@ export function RunProgress({ run, onClose }: { run?: Run; onClose: () => void }
           ]}/>
         </div>
       </div>}
-    <footer>Training ETAs use recent throughput and exclude evaluation and downtime.</footer>
+    <footer>
+      {s?.target_policy?.version==="last-completed-by-timeframe-v1" && <div>
+        <strong>Forecast targets</strong> · Raw price ratio · Activity coordinate ratio · Last completed candle in each timeframe
+        {s.lr_schedule && ` · LR ${s.lr_schedule.start.toExponential()} → ${s.lr_schedule.end.toExponential()} once per pass`}
+      </div>}
+      Training ETAs use recent throughput and exclude evaluation and downtime.
+    </footer>
   </section>;
 }
