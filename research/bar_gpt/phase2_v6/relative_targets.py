@@ -83,7 +83,7 @@ class RelativeReadout:
         result = (anchor, divisor, observed, near_zero)
         return (*result, encoded) if include_encoded else result
 
-    def decode(self, output, anchor_logs, anchor_valid):
+    def decode(self, output, anchor_logs, anchor_valid, *, midpoint_log=None, separate_close=False):
         # Every horizon of a timeframe shares the same last completed bar.
         # Construct its nonlinear coordinates once, then broadcast the result.
         anchor, divisor, observed, near_zero, encoded = self.reference(
@@ -91,6 +91,10 @@ class RelativeReadout:
             include_encoded=True)
         anchor, divisor, observed, near_zero = (
             value.index_select(1, self.slot_frame) for value in (anchor, divisor, observed, near_zero))
+        if midpoint_log is not None:
+            # Only the first 1s trade close changes reference. The direction
+            # loss still measures moves from the observed trade close.
+            anchor[:, 0, 0] = midpoint_log
         encoded = tuple(value.index_select(1, self.slot_frame) for value in encoded)
         prediction = output["normalized"] * self.units
         # A raw ratio must be above -1. Use a smooth positive link rather than
@@ -99,9 +103,18 @@ class RelativeReadout:
         delta = torch.where(self.raw_ratio, multiplier, prediction * divisor)
         code = torch.where(self.active, anchor + delta, output["code"])
         ratio = torch.where(self.raw_ratio, multiplier.expm1(), prediction)
-        return dict(code=code, logs=decode(code), normalized=(code-self.mean)/self.scale,
+        decoded = decode(code)
+        if separate_close:
+            # Keep native candle geometry and identical forward values.
+            # OHLC and cross-frame geometry losses train shape via this view.
+            close, body, upper, lower = code[:, 0, :4].unbind(-1)
+            reference = close.detach()
+            opened = reference + body
+            decoded[:, 0, :3] = torch.stack((opened, torch.maximum(opened, reference) + upper,
+                                            torch.minimum(opened, reference) - lower), -1)
+        return dict(code=code, logs=decoded, normalized=(code-self.mean)/self.scale,
                     relative=ratio, anchor=anchor, divisor=divisor, reference_observed=observed,
-                    near_zero=near_zero, encoded_anchor=encoded)
+                    near_zero=near_zero, encoded_anchor=encoded, separate_trade_close=separate_close)
 
     def add_coordinate_error(self, output, logs, valid):
         target, observed = coordinates(torch.where(valid, logs, 0), valid)
@@ -122,6 +135,7 @@ class RelativeOutput:
     def __init__(self, model, teacher, args):
         super().__init__(model, teacher, args)
         self.relative = RelativeReadout(teacher, args.relative_modes)
+        self.separate_close = getattr(args, "separate_trade_close", False)
         weights = getattr(args, "price_loss_scales", None)
         if weights is None:
             self.price_loss_scales = None
@@ -136,7 +150,9 @@ class RelativeOutput:
 
     def forecast(self, inputs, anchors):
         coordinates_only = predict(self.model, self.teacher, inputs, self.args, coordinate_only=True)
-        out = self.relative.decode(coordinates_only, *anchors[:2])
+        midpoint = anchors[2][:, 0].float() if getattr(self.args, "midpoint_h01", False) else None
+        out = self.relative.decode(coordinates_only, *anchors[:2], midpoint_log=midpoint,
+                                   separate_close=self.separate_close)
         if self.price_loss_scales is not None:
             out["price_loss_scales"] = self.price_loss_scales
         out["frame_losses"] = None

@@ -77,6 +77,12 @@ def structural_terms(out, logs, valid, anchors, weights, encoded_targets):
     target_code, code_valid = encoded_targets
     (o, h, l, c, a), (ov, hv, lv, cv, av) = candle_fields(safe, target_code, valid, code_valid)
     (po, ph, pl, pc, pa), _ = candle_fields(out["logs"], out["code"], valid, code_valid)
+    geometry_close = pc
+    if out.get("separate_trade_close", False):
+        # Both sides of a within-candle comparison must share the detached
+        # reference. Close-to-close forecasting terms still use live closes.
+        geometry_close = pc.clone()
+        geometry_close[:, 0, 0] = pc[:, 0, 0].detach()
     zero = out["logs"].new_zeros(())
     direction = range_loss = ohlc = from_last = zero
     if weights.direction:
@@ -88,7 +94,7 @@ def structural_terms(out, logs, valid, anchors, weights, encoded_targets):
                                           close_valid[:, 1:] & close_valid[:, :-1]), 1))
             activity_pairs.append(torch.cat((torch.zeros_like(activity_valid[:, :1]),
                                              activity_valid[:, 1:] & activity_valid[:, :-1]), 1))
-        body = relative_direction(pc-po, c-o, 0, cv & ov, .001)
+        body = relative_direction(geometry_close-po, c-o, 0, cv & ov, .001)
         path = relative_direction(pc-pc.roll(1, 1), c-c.roll(1, 1), 0, torch.cat(close_pairs, 1), .001)
         activity = relative_direction(pa-pa.roll(1, 1), a-a.roll(1, 1), 0, torch.cat(activity_pairs, 1), .1)
         direction = (body + path + activity) / 3
@@ -96,7 +102,7 @@ def structural_terms(out, logs, valid, anchors, weights, encoded_targets):
         error = ((ph - pl) - (h - l)) / .001
         range_loss = masked_mean(F.smooth_l1_loss(error, torch.zeros_like(error), reduction="none"), hv & lv)
     if weights.ohlc:
-        violations = torch.stack((po-ph, pc-ph, pl-po, pl-pc, pl-ph), -1).relu() / .001
+        violations = torch.stack((po-ph, geometry_close-ph, pl-po, pl-geometry_close, pl-ph), -1).relu() / .001
         structural = F.smooth_l1_loss(violations, torch.zeros_like(violations), reduction="none").mean(-1)
         consistent = (h >= torch.maximum(o, c)) & (l <= torch.minimum(o, c))
         ohlc = masked_mean(structural, ov & hv & lv & cv & consistent)

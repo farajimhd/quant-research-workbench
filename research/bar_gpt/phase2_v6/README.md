@@ -166,3 +166,12 @@ median move ratio, bounded to [0.05, 1]. The other loss terms stay fixed.
 Both arms are evaluated against the same unscaled development objective and
 last-close baseline. The calibration manifest and comparison are written under
 the trial runtime.
+
+Add `--close-ablation` to compare the inherited objective, causal midpoint
+anchoring and quote inputs, isolated first-trade-close supervision, and their
+combination. The midpoint projection starts at zero. All inherited weights,
+AdamW moments, RNG and the traversal cursor come from the same checkpoint.
+Only the first 1s trade-close reference changes in the midpoint arms. The
+separation arms preserve decoded OHLC values and block geometry gradients
+from that close. Reports compare native MAE to midpoint with last-close
+fallback and split exact one-second targets from later observed candles.

@@ -474,6 +474,8 @@ def device_sessions(source, teacher, args, *, metrics, session_type=DeviceSessio
                 for entry in entries:
                     for tensor in entry:
                         tensor.record_stream(consumer)
+            for tensor in getattr(prepared, "extra_stream_tensors", ()):
+                tensor.record_stream(consumer)
         return index, session, prepared
 
     try:
