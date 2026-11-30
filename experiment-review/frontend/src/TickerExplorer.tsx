@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ExternalLink } from "luc
 import type { ChartPanelHandle, ChartPayload, ChartViewport } from "../shared/chart/app/components/ChartPanel";
 import { hasInconsistentRange } from "../shared/chart/app/components/ForecastCandleOverlay";
 import { integer, movesV2, number, pricesV2, useRead, type Detail, type Evaluation } from "./data";
+import { loadForecastSnapshot, saveForecastSnapshot } from "./forecastSnapshot";
 import type { Bucket } from "./Panels";
 
 const ChartPanel = lazy(() => import("../shared/chart/app/components/ChartPanel").then(module=>({default:module.ChartPanel})));
@@ -135,6 +136,16 @@ type Side = typeof candleSides[number];
 type ForecastBlock = Record<Side, Bar[]> & { timeframe: string; origin_count: number };
 type ForecastPath = { origin: number; input_end: number; prediction_saved: boolean;
   outcomes: { horizon: number; actual: Bar | null; predicted: OHLC; close_error: number | null }[] };
+type SavedChartData<T> = { url: string; data: Record<string, T> };
+type ForecastSnapshot = {
+  base: string; selection?: TickerSelection; sampleHorizon: string; scope: string; samples: Detail;
+  instrument: string; date: string; originId: string; timeframe: string; side: Side;
+  series: { forecast: boolean; errors: boolean }; matchBucket: boolean;
+  block: SavedChartData<ForecastBlock>; path: SavedChartData<ForecastPath>;
+};
+type OriginChartProps = {
+  base: string; selection?: TickerSelection; reports: Evaluation[]; horizon: string; theme: string;
+};
 const clock = new Intl.DateTimeFormat("en-US",{ timeZone:"America/New_York", dateStyle:"medium",timeStyle:"medium" });
 function candle(time: number, prices?: OHLC) {
   const [open,high,low,close] = prices ?? [];
@@ -143,21 +154,37 @@ function candle(time: number, prices?: OHLC) {
   return [{time,open,high,low,close}];
 }
 
-export function OriginChart({ base, selection, reports, horizon, theme }: {
-  base: string; selection?: TickerSelection; reports: Evaluation[]; horizon: string; theme: string;
+export function OriginChart(props: OriginChartProps) {
+  const [restored, setRestored] = useState<ForecastSnapshot | null>();
+  useEffect(()=>{
+    if (props.selection) return;
+    let active = true;
+    void loadForecastSnapshot<ForecastSnapshot>().then(snapshot=>{
+      if (active) setRestored(snapshot?.base===props.base ? snapshot : null);
+    });
+    return ()=>{active=false;};
+  },[props.base, props.selection]);
+  if (!props.selection && restored===undefined) return <p className="review-empty">Loading forecast chart…</p>;
+  return <ForecastChart {...props} restored={props.selection ? undefined : restored ?? undefined}/>;
+}
+
+function ForecastChart({ base, selection: openedFromTicker, reports, horizon, theme, restored }: OriginChartProps & {
+  restored?: ForecastSnapshot;
 }) {
-  const sampleHorizon = selection?.horizon ?? horizon;
-  const [scope, setScope] = useState(selection?.report.scope ?? "development");
-  const [instrument, setInstrument] = useState(selection?.instrument ?? "");
-  const [timeframe, setTimeframe] = useState(sampleHorizon.split("/")[0]);
-  const [side, setSide] = useState<Side>("trade");
-  const [selectedDate, setSelectedDate] = useState("");
-  const [picked, setPicked] = useState("");
+  const selection = openedFromTicker ?? restored?.selection;
+  const [sampleHorizon] = useState(restored?.sampleHorizon ?? selection?.horizon ?? horizon);
+  const [scope, setScope] = useState(restored?.scope ?? selection?.report.scope ?? "development");
+  const [instrument, setInstrument] = useState(restored?.instrument ?? selection?.instrument ?? "");
+  const [timeframe, setTimeframe] = useState(restored?.timeframe ?? sampleHorizon.split("/")[0]);
+  const [side, setSide] = useState<Side>(restored?.side ?? "trade");
+  const [selectedDate, setSelectedDate] = useState(restored?.date ?? "");
+  const [picked, setPicked] = useState(restored?.originId ?? "");
   const chartRef = useRef<ChartPanelHandle>(null);
   const pendingOrigin = useRef("");
-  const [series, setSeries] = useState({ forecast:true, errors:true });
-  const [matchBucket, setMatchBucket] = useState(true);
-  const [savedSelection, setSavedSelection] = useState<{ key: string; samples: Detail }>();
+  const [series, setSeries] = useState(restored?.series ?? { forecast:true, errors:true });
+  const [matchBucket, setMatchBucket] = useState(restored?.matchBucket ?? true);
+  const [savedSelection, setSavedSelection] = useState<{ key: string; samples: Detail } | undefined>(
+    () => restored ? {key:`${base}:${restored.scope}:${sampleHorizon}`,samples:restored.samples} : undefined);
   const report = reports.find(candidate=>candidate.scope===scope);
   const evaluationKey = `${base}:${scope}:${sampleHorizon}`;
   const args = new URLSearchParams({ scope, step:String(report?.step ?? ""), horizon:sampleHorizon });
@@ -227,10 +254,28 @@ export function OriginChart({ base, selection, reports, horizon, theme }: {
   blockArgs.set("id",String(origins[0]?.path_id ?? ""));
   pathArgs.set("context","0");
   pathArgs.set("side",side);
-  const block = useRead<Record<string, ForecastBlock>>(origins.length ? base+"/forecast-block?"+blockArgs : null, 0, blockKey);
-  const response = useRead<Record<string, ForecastPath>>(example ? base+"/forecast-path?"+pathArgs : null);
-  const frameBlock = block.data?.[timeframe];
-  const visiblePath = response.data?.[timeframe];
+  const blockUrl = origins.length ? base+"/forecast-block?"+blockArgs : null;
+  const pathUrl = example ? base+"/forecast-path?"+pathArgs : null;
+  const cachedBlock = restored?.block.url===blockUrl ? restored.block.data : undefined;
+  const cachedPath = restored?.path.url===pathUrl ? restored.path.data : undefined;
+  const block = useRead<Record<string, ForecastBlock>>(cachedBlock ? null : blockUrl, 0, blockKey);
+  const response = useRead<Record<string, ForecastPath>>(cachedPath ? null : pathUrl);
+  const blockData = cachedBlock ?? block.data;
+  const pathData = cachedPath ?? response.data;
+  const frameBlock = blockData?.[timeframe];
+  const visiblePath = pathData?.[timeframe];
+  const originId = String(example?.path_id ?? "");
+  const currentBlock = !!cachedBlock || ("url" in block && block.url===blockUrl);
+  useEffect(()=>{
+    if (!blockUrl || !pathUrl || !samples?.available || !currentBlock || !blockData || !pathData) return;
+    const snapshot: ForecastSnapshot = {
+      base, selection, sampleHorizon, scope, samples, instrument:selectedInstrument,
+      date:blockDate, originId, timeframe, side, series, matchBucket,
+      block:{url:blockUrl,data:blockData}, path:{url:pathUrl,data:pathData},
+    };
+    void saveForecastSnapshot(snapshot);
+  },[base,selection,sampleHorizon,scope,samples,selectedInstrument,blockDate,originId,timeframe,side,series,matchBucket,
+    blockUrl,pathUrl,currentBlock,blockData,pathData]);
   const observedBars = frameBlock?.[side];
   const observed = useMemo(() => {
     if (!observedBars) return null;
