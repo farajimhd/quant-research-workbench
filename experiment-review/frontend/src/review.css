@@ -112,14 +112,24 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
   inline-size:4.5rem; block-size:.5rem; border-radius:var(--radius-control);
   background:linear-gradient(to right in oklab, var(--success), var(--danger));
 }
+.review-pair-spectrum, .review-pair-legend {
+  --review-pair-low-bg:color-mix(in oklab, var(--success) 36%, var(--card));
+  --review-pair-high-bg:color-mix(in oklab, var(--danger) 36%, var(--card));
+}
 .review-pair-spectrum {
-  --review-pair-hue:color-mix(in oklch, var(--danger) var(--review-pair-position), var(--success));
-  background:color-mix(in oklab, var(--review-pair-hue) 30%, var(--card));
-  color:color-mix(in oklab, var(--card-foreground) 88%, var(--review-pair-hue));
+  --review-pair-low: max(0%, calc(100% - 2 * var(--review-pair-position)));
+  --review-pair-high: max(0%, calc(2 * var(--review-pair-position) - 100%));
+  --review-pair-low-ink:color-mix(in oklab, var(--success) 40%, var(--card-foreground));
+  --review-pair-high-ink:color-mix(in oklab, var(--danger) 40%, var(--card-foreground));
+  background:color-mix(in oklab, var(--review-pair-high-bg) var(--review-pair-high),
+    color-mix(in oklab, var(--review-pair-low-bg) var(--review-pair-low), var(--card)));
+  color:color-mix(in oklab, var(--review-pair-high-ink) var(--review-pair-high),
+    color-mix(in oklab, var(--review-pair-low-ink) var(--review-pair-low), var(--card-foreground)));
   font-weight:600;
 }
 .review-pair-legend i {
-  background:linear-gradient(to right in oklch, var(--success), var(--danger));
+  background:linear-gradient(to right in oklab, var(--review-pair-low-bg), var(--card), var(--review-pair-high-bg));
+  border:1px solid var(--border);
 }
 .review-heatmap button[aria-pressed=true] { border-color:var(--focus-ring); font-weight:700; }
 .review-facts { display:grid; grid-template-columns:auto 1fr; gap:7px 12px; margin:0; }
