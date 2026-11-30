@@ -83,9 +83,8 @@ def run_arm(args, units, order, teacher, parent, shared, name, scales, opt, init
     v5.write_json(args.output / "manifest.json", json.loads(json.dumps(config, default=str)))
     reporter = v5.Reporter(args.output, config, mode="disabled", project="disabled", upload_files=False)
     try:
-        for name, step, report in [("initial", parent["step"], initial)]:
-            v5.write_json(args.output / f"development-{name}.json", dict(step=step, **report))
-            reporter.log(v5.report_metrics(report, "development/"), step)
+        v5.write_json(args.output / "development-initial.json", dict(step=parent["step"], **initial))
+        reporter.log(v5.report_metrics(initial, "development/"), parent["step"])
         reporter.update(stage="training", step=parent["step"])
         torch.cuda.reset_peak_memory_stats()
         deadline = time.monotonic() + opt.arm_seconds
@@ -133,7 +132,8 @@ def main():
     args = argparse.Namespace(**config["arguments"])
     for name in ("teacher", "calibration", "unique_release", "eligibility"):
         setattr(args, name, Path(getattr(args, name)).resolve())
-    args.output = opt.output
+    args.output, args.source_revision = opt.output, opt.source_revision
+    args.resume = False
     args.loss_weights = v5.LossWeights(**contract["loss_weights"])
     args.relative_modes = output_layout(policy["price"], policy["activity"], policy["shape"])
     args.consistency_weight = contract["cross_timeframe"]["weight"]
