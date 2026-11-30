@@ -17,7 +17,7 @@ const scopes = [["training", "Training sample"], ["development", "Development"],
 const frames = ["1s", "10s", "1m", "1h", "daily"];
 type Scope = typeof scopes[number][0];
 type Column = typeof columns[number][0];
-type TickerPage = Detail & { total: number };
+type TickerPage = Detail & { total: number; horizons?: string[] };
 export type TickerSelection = {
   instrument: string; ticker: string; horizon: string; report: Evaluation; bucket: Bucket | null;
 };
@@ -33,12 +33,14 @@ export function TickerExplorer({ base, reports, selected, horizon, bucket, open 
   const [descending, setDescending] = useState(true);
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(25);
-  const [matchHorizon, setMatchHorizon] = useState(true);
+  const [requestedHorizon, setRequestedHorizon] = useState("1s/h01");
   const [matchBucket, setMatchBucket] = useState(true);
   const selection = reports.find(report => report.scope === scope) ??
     (reports.every(report=>!scopes.some(([value])=>value===report.scope)) ? selected : undefined);
-  const bucketFilter = matchBucket ? bucket : null;
-  const key = [scope, matchHorizon ? horizon : "", bucketFilter?.price, bucketFilter?.move].join(":");
+  const selectedHorizon = requestedHorizon==="follow" ? horizon : requestedHorizon;
+  const matchingBucket = selectedHorizon===horizon ? bucket : null;
+  const bucketFilter = matchBucket ? matchingBucket : null;
+  const key = [scope, selectedHorizon, bucketFilter?.price, bucketFilter?.move].join(":");
   useEffect(() => { setPage(1); }, [key]);
   useEffect(() => {
     const timer = window.setTimeout(() => { setApplied(filters); setPage(1); }, 220);
@@ -48,14 +50,19 @@ export function TickerExplorer({ base, reports, selected, horizon, bucket, open 
   const params = new URLSearchParams({ scope:selection?.scope ?? scope, sort, order:descending ? "desc" : "asc",
     page:String(page), size:String(size) });
   if (selection?.step !== undefined) params.set("step", String(selection.step));
-  if (matchHorizon) params.set("horizon", horizon);
+  if (selectedHorizon) params.set("horizon", selectedHorizon);
   if (bucketFilter) {
     params.set("price", String(bucketFilter.price));
     params.set("move", String(bucketFilter.move));
   }
   for (const [column, query] of Object.entries(applied)) if (query?.trim()) params.set("f_"+column,query.trim());
-  const response = useRead<TickerPage>(base && selection ? base+"/ticker-page?"+params : null,10000);
-  const data = response.data;
+  const url = base && selection ? base+"/ticker-page?"+params : null;
+  const response = useRead<TickerPage>(url,10000,`${base}:${scope}`);
+  const current = "url" in response && response.url===url;
+  const data = current ? response.data : undefined;
+  const error = current ? response.error : undefined;
+  const horizons = [...new Set([...(response.data?.horizons ?? []), selectedHorizon].filter(Boolean))]
+    .sort((a,b)=>frames.indexOf(a.split("/")[0])-frames.indexOf(b.split("/")[0]) || a.localeCompare(b));
   const pages = Math.max(1,Math.ceil((data?.total ?? 0)/size));
   useEffect(() => { if (data && page>pages) setPage(pages); }, [data, page, pages]);
   const toggle = (column: Column) => {
@@ -73,9 +80,15 @@ export function TickerExplorer({ base, reports, selected, horizon, bucket, open 
       <span className="review-muted">{selection ? `Step ${integer(selection.step)} · ${integer(selection.sessions)} sessions` : "No evaluation saved"}</span>
     </div>
     <div className="review-ticker-toolbar review-ticker-constraints">
-      <label><input type="checkbox" checked={matchHorizon} onChange={e=>setMatchHorizon(e.target.checked)}/> Match breakdown horizon ({horizon})</label>
-      {bucket && <label><input type="checkbox" checked={matchBucket} onChange={e=>setMatchBucket(e.target.checked)}/>
-        Match bucket ({pricesV2[bucket.price]} · {movesV2[bucket.move]} bps)</label>}
+      <label>Horizon <select aria-label="Ticker horizon" value={requestedHorizon}
+        onChange={e=>{setRequestedHorizon(e.target.value);setFilters(previous=>({...previous,horizon:""}));
+          setApplied(previous=>({...previous,horizon:""}));setPage(1);}}>
+        <option value="">All horizons</option>
+        <option value="follow">Follow breakdown ({horizon})</option>
+        {horizons.map(value=><option key={value}>{value}</option>)}
+      </select></label>
+      {matchingBucket && <label><input type="checkbox" checked={matchBucket} onChange={e=>setMatchBucket(e.target.checked)}/>
+        Match bucket ({pricesV2[matchingBucket.price]} · {movesV2[matchingBucket.move]} bps)</label>}
       <button type="button" className="button secondary compact" disabled={!Object.values(filters).some(Boolean)} onClick={()=>setFilters({})}>Clear column filters</button>
     </div>
     <div className="review-table-scroll review-ticker-table">
@@ -85,7 +98,7 @@ export function TickerExplorer({ base, reports, selected, horizon, bucket, open 
           <button type="button" onClick={()=>toggle(column)}>{label}{sort===column && (descending ? <ArrowDown size={13}/> : <ArrowUp size={13}/>)}</button>
         </th>)}</tr>
         <tr>{columns.map(([column,label])=><th key={column}>
-          <input aria-label={`Filter ${label}`} value={filters[column] ?? ""}
+          <input aria-label={`Filter ${label}`} value={filters[column] ?? ""} disabled={column==="horizon" && Boolean(selectedHorizon)}
             onChange={e=>setFilters({...filters,[column]:e.target.value})}
             placeholder={column==="ticker" ? "Symbol" : column==="horizon" ? "1s/h01" : "e.g. >= 1"} />
         </th>)}</tr>
@@ -93,13 +106,13 @@ export function TickerExplorer({ base, reports, selected, horizon, bucket, open 
         {data?.rows.map(row=><tr key={`${row.instrument_key ?? row.ticker}:${row.horizon}`}>
           {columns.map(([column])=><td key={column}>{column==="ticker" && selection ? <button className="review-ticker-link"
             type="button" onClick={()=>open({ instrument:String(row.instrument_key ?? row.ticker), ticker:String(row.ticker),
-              horizon:String(row.horizon ?? horizon), report:selection, bucket:bucketFilter })}>{row.ticker}<ExternalLink size={11}/></button>
+              horizon:String(row.horizon ?? (selectedHorizon || horizon)), report:selection, bucket:bucketFilter })}>{row.ticker}<ExternalLink size={11}/></button>
             : typeof row[column]==="number" ? number(row[column],column==="count" ? 0 : 4) : row[column] ?? "—"}</td>)}
         </tr>)}
       </tbody></table>
     </div>
-    {response.error && <p role="status" className="review-empty">{response.error}</p>}
-    {selection && !response.error && !data && <p className="review-empty">Loading ticker metrics…</p>}
+    {error && <p role="status" className="review-empty">{error}</p>}
+    {selection && !error && !data && <p className="review-empty">Loading ticker metrics…</p>}
     {data && !data.available && <p className="review-empty">This evaluation has no saved ticker metrics.</p>}
     {data?.available && data.total===0 && <p className="review-empty">No rows match these filters.</p>}
     {data?.available && <footer className="review-ticker-toolbar review-pager">

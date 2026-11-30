@@ -316,7 +316,7 @@ class Store:
         return result
 
     def detail(self, run, kind, *, scope=None, step=None, horizon=None, price=None, move=None,
-               instrument=None, limit=20000):
+               instrument=None, limit=20000, include_horizons=False):
         folder = self.folder(run)
         name = DETAIL_NAMES[kind]
         candidates = [name]
@@ -336,31 +336,39 @@ class Store:
             if not isinstance(rows, list):
                 continue
             selected = []
+            horizons = set()
             for row in rows:
                 if (not isinstance(row, dict)
-                        or horizon is not None and row.get("horizon") not in (None, horizon)
                         or scope is not None and row.get("scope") not in (None, scope)
-                        or step is not None and row.get("step") not in (None, step)
+                        or step is not None and row.get("step") not in (None, step)):
+                    continue
+                row_horizon = row.get("horizon")
+                if include_horizons and isinstance(row_horizon, str):
+                    horizons.add(row_horizon)
+                if (horizon is not None and row_horizon not in (None, horizon)
                         or instrument is not None and row.get("instrument_key", row.get("ticker")) != instrument
                         or price is not None and row.get("price_band") != price
                         or move is not None and row.get("move_bin") != move
                         or filename != name and kind == "tickers" and price is None and "price_band" in row):
                     continue
                 selected.append(row)
-            return dict(available=True, rows=selected[:limit], schema=data.get("schema"), step=data.get("step"),
-                        truncated=limit is not None and len(selected)>limit)
+            result = dict(available=True, rows=selected[:limit], schema=data.get("schema"), step=data.get("step"),
+                          truncated=limit is not None and len(selected)>limit)
+            if include_horizons:
+                result["horizons"] = sorted(horizons)
+            return result
         return dict(available=False, rows=[], truncated=False)
 
     def ticker_page(self, run, *, page, size, sort, descending, filters, **selection):
         if sort not in TICKER_COLUMNS or not 1 <= size <= 200 or page < 1:
             raise ValueError("Invalid table parameters")
-        document = self.detail(run, "tickers", limit=None, **selection)
+        document = self.detail(run, "tickers", limit=None, include_horizons=True, **selection)
         rows = document.pop("rows")
         for column, query in filters.items():
             if column in ("ticker", "horizon"):
                 term = query.casefold()
                 rows = [row for row in rows if term in str(row.get(column, "")).casefold()
-                        or column == "ticker" and term in row.get("instrument_key", "").casefold()]
+                        or column == "ticker" and term in str(row.get("instrument_key") or "").casefold()]
                 continue
             match = re.fullmatch(r"(<=|>=|<|>|=)?\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)", query)
             if not match:
@@ -372,7 +380,7 @@ class Store:
             rows = [row for row in rows if finite(row.get(column)) and compare(row[column], bound)]
         present = [row for row in rows if row.get(sort) is not None]
         missing = [row for row in rows if row.get(sort) is None]
-        present.sort(key=lambda row: (row["ticker"], row.get("horizon") or ""))
+        present.sort(key=lambda row: (row["ticker"], row.get("horizon") or "", str(row.get("instrument_key") or "")))
         present.sort(key=lambda row: row[sort].casefold() if isinstance(row[sort], str) else row[sort],
                      reverse=descending)
         start = (page-1)*size

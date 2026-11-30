@@ -151,6 +151,30 @@ def test_ticker_pagination_sorts_and_filters_before_slicing(tmp_path):
     assert [row["count"] for row in page["rows"]] == [20007, 20006, 20005]
 
 
+def test_ticker_page_exposes_saved_horizons_even_when_current_filters_match_no_rows(tmp_path):
+    run = tmp_path / "example"
+    run.mkdir()
+    (run / "experiment.json").write_text("{}")
+    (run / "ticker-metrics-development.json").write_text(json.dumps({
+        "step": 7, "scope": "development", "rows": [
+            {"ticker": "ABC", "horizon": "1s/h01", "count": 3, "instrument_key": None},
+            {"ticker": "XYZ", "horizon": "daily/h01", "count": 2, "price_band": 1, "move_bin": 2},
+            {"ticker": "ABC", "horizon": "1s/h01", "count": 100, "step": 6},
+        ]}))
+    store = Store(tmp_path / "index.sqlite", (tmp_path,))
+    store.refresh()
+    identity = store.summaries()[0]["id"]
+    page = store.ticker_page(identity, page=1, size=25, sort="count", descending=True,
+                             filters={"ticker": "ZZZ"}, scope="development", step=7, horizon="1s/h01")
+    assert page["horizons"] == ["1s/h01", "daily/h01"]
+    assert page["total"] == 0
+    page = store.ticker_page(identity, page=1, size=25, sort="count", descending=True,
+                             filters={}, scope="development", step=7, horizon="daily/h01", price=1, move=2)
+    assert page["total"] == 1
+    assert page["rows"][0]["ticker"] == "XYZ"
+    assert page["horizons"] == ["1s/h01", "daily/h01"]
+
+
 def test_progress_uses_current_validation_cycle(tmp_path):
     import time
 
