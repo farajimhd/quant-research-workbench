@@ -47,10 +47,12 @@ def test_forecast_block_contains_all_sides_and_keeps_origin_targets(tmp_path):
 
     archive = tmp_path / "forecast-paths-development.npz"
     predictions = np.broadcast_to([[100] * 4, [98] * 4, [102] * 4],
-                                  (1, len(saved["ohlc"]), 3, 4)).astype(np.float64)
+                                  (3, len(saved["ohlc"]), 3, 4)).astype(np.float64)
     predictions[0, 1, 2, 0] = np.nan
-    np.savez_compressed(archive, step=np.int64(17), ids=["origin"], sessions=[session],
-                        sha=[saved["sha"]], origins=[65_000_000], ohlc=predictions)
+    np.savez_compressed(archive, step=np.int64(17), ids=["origin", "previous", "other"],
+                        sessions=[session, session, session.replace("07-28", "07-29")],
+                        sha=[saved["sha"]] * 3, origins=[65_000_000, 64_000_000, 65_000_000],
+                        ohlc=predictions)
     stat = archive.stat()
     step, paths = load_forecast_paths(archive, stat.st_mtime_ns, stat.st_size)
     assert step == 17
@@ -69,6 +71,26 @@ def test_forecast_block_contains_all_sides_and_keeps_origin_targets(tmp_path):
         assert frame_paths[name]["origin"] == 65
         assert len(frame_paths[name]["outcomes"]) == width
         assert frame_blocks[name] == chart(tmp_path, paths["origin"], name, block=True)
+
+    certificate = tmp_path / "certificate.json"
+    certificate.write_text('{"hash":"certified"}')
+    run = tmp_path / "experiment"
+    run.mkdir()
+    archive.rename(run / archive.name)
+    (run / "manifest.json").write_text(json.dumps({"arguments":{"unique_release":str(certificate)},
+                                                  "execution_model":{"data":{"hash":"certified"}}}))
+    (run / "experiment.json").write_text("{}")
+    store = Store(tmp_path / "index.sqlite", (tmp_path,))
+    store.refresh()
+    identity = store.summaries()[0]["id"]
+    bundle = store.forecast_path(identity, "development", 17, "origin", "all", block=True,
+                                 linked_origins=("origin", "previous"))
+    assert bundle["frames"] == frame_blocks
+    assert bundle["paths"]["origin"]["bid"]["1s"]["outcomes"] == bid["outcomes"]
+    assert bundle["paths"]["previous"]["trade"]["1s"]["origin"] == 64
+    with pytest.raises(ValueError, match="same certified block"):
+        store.forecast_path(identity, "development", 17, "origin", "all", block=True,
+                            linked_origins=("other",))
 
 
 def test_incremental_journal_keeps_partial_record_and_replaces_step(tmp_path):

@@ -136,12 +136,18 @@ type Side = typeof candleSides[number];
 type ForecastBlock = Record<Side, Bar[]> & { timeframe: string; origin_count: number };
 type ForecastPath = { origin: number; input_end: number; prediction_saved: boolean;
   outcomes: { horizon: number; actual: Bar | null; predicted: OHLC; close_error: number | null }[] };
-type SavedChartData<T> = { url: string; data: Record<string, T> };
+type SavedChartData<T> = { url: string; data: T };
+type ForecastBundle = {
+  frames: Record<string, ForecastBlock>;
+  paths: Record<string, Record<Side, Record<string, ForecastPath>>>;
+};
 type ForecastSnapshot = {
   base: string; selection?: TickerSelection; sampleHorizon: string; scope: string; samples: Detail;
   instrument: string; date: string; originId: string; timeframe: string; side: Side;
   series: { forecast: boolean; errors: boolean }; matchBucket: boolean;
-  block: SavedChartData<ForecastBlock>; path: SavedChartData<ForecastPath>;
+  bundle?: SavedChartData<ForecastBundle>;
+  // Older snapshots contain one path. Keep it displayable after a page reload.
+  block?: SavedChartData<Record<string, ForecastBlock>>; path?: SavedChartData<Record<string, ForecastPath>>;
 };
 type OriginChartProps = {
   base: string; selection?: TickerSelection; reports: Evaluation[]; horizon: string; theme: string;
@@ -246,36 +252,42 @@ function ForecastChart({ base, selection: openedFromTicker, reports, horizon, th
     pendingOrigin.current = id;
     setPicked(id);
   };
-  // Fetch each saved origin once across timeframes. The evaluation file can
-  // roll while it is open, so changing tabs must not request that file again.
+  const originId = String(example?.path_id ?? "");
+  // Pin all saved origins in this block, across timeframes and candle types.
+  // Selecting another origin must never re-read a rolling evaluation archive.
+  const blockOriginIds = useMemo(()=>[...new Set(rows
+    .filter(row=>String(row.instrument_key ?? row.ticker)===selectedInstrument && String(row.origin_at).slice(0,10)===blockDate)
+    .map(row=>String(row.path_id)))].sort(),[rows,selectedInstrument,blockDate]);
   const pathArgs = new URLSearchParams({ scope, step:String(samples?.step ?? report?.step ?? ""),
-    id:String(example?.path_id ?? ""), timeframe:"all" });
+    id:originId, timeframe:"all" });
   const blockArgs = new URLSearchParams(pathArgs);
   blockArgs.set("id",String(origins[0]?.path_id ?? ""));
   pathArgs.set("context","0");
   pathArgs.set("side",side);
-  const blockUrl = origins.length ? base+"/forecast-block?"+blockArgs : null;
-  const pathUrl = example ? base+"/forecast-path?"+pathArgs : null;
-  const cachedBlock = restored?.block.url===blockUrl ? restored.block.data : undefined;
-  const cachedPath = restored?.path.url===pathUrl ? restored.path.data : undefined;
-  const block = useRead<Record<string, ForecastBlock>>(cachedBlock ? null : blockUrl, 0, blockKey);
-  const response = useRead<Record<string, ForecastPath>>(cachedPath ? null : pathUrl);
-  const blockData = cachedBlock ?? block.data;
-  const pathData = cachedPath ?? response.data;
+  const fallbackBlock = restored?.block?.url===base+"/forecast-block?"+blockArgs ? restored.block.data : undefined;
+  const fallbackPath = restored?.path?.url===base+"/forecast-path?"+pathArgs ? restored.path.data : undefined;
+  blockArgs.set("id",blockOriginIds[0] ?? "");
+  for (const id of blockOriginIds) blockArgs.append("origin",id);
+  const bundleUrl = blockOriginIds.length ? base+"/forecast-block?"+blockArgs : null;
+  const restoredBundle = restored?.bundle;
+  const cachedBundle = restoredBundle?.url===bundleUrl ? restoredBundle.data : undefined;
+  const request = useRead<ForecastBundle>(cachedBundle ? null : bundleUrl);
+  const bundle = cachedBundle ?? request.data;
+  const blockData = bundle?.frames ?? fallbackBlock;
+  const pathData = bundle?.paths[originId]?.[side] ?? fallbackPath;
   const frameBlock = blockData?.[timeframe];
   const visiblePath = pathData?.[timeframe];
-  const originId = String(example?.path_id ?? "");
-  const currentBlock = !!cachedBlock || ("url" in block && block.url===blockUrl);
+  const canNavigateOrigins = Boolean(bundle && origins.length>1);
   useEffect(()=>{
-    if (!blockUrl || !pathUrl || !samples?.available || !currentBlock || !blockData || !pathData) return;
+    if (!bundleUrl || !bundle || !pathData || !samples?.available) return;
     const snapshot: ForecastSnapshot = {
       base, selection, sampleHorizon, scope, samples, instrument:selectedInstrument,
       date:blockDate, originId, timeframe, side, series, matchBucket,
-      block:{url:blockUrl,data:blockData}, path:{url:pathUrl,data:pathData},
+      bundle:{url:bundleUrl,data:bundle},
     };
     void saveForecastSnapshot(snapshot);
   },[base,selection,sampleHorizon,scope,samples,selectedInstrument,blockDate,originId,timeframe,side,series,matchBucket,
-    blockUrl,pathUrl,currentBlock,blockData,pathData]);
+    bundleUrl,bundle,pathData]);
   const observedBars = frameBlock?.[side];
   const observed = useMemo(() => {
     if (!observedBars) return null;
@@ -388,23 +400,25 @@ function ForecastChart({ base, selection: openedFromTicker, reports, horizon, th
               onClick={()=>chooseBlock(blockIndex+1)}><ChevronRight size={15}/></button>
           </div>
           <div className="review-chart-step" role="group" aria-label="Sampled forecast origin">
-            <button type="button" className="toolbar-button" aria-label="Previous origin" disabled={originIndex<=0}
+            <button type="button" className="toolbar-button" aria-label="Previous origin" disabled={!canNavigateOrigins || originIndex<=0}
               onClick={()=>chooseOrigin(String(origins[originIndex-1].path_id))}><ChevronLeft size={15}/></button>
-            <label>Saved origin <select aria-label="Sampled origin" value={String(example?.path_id ?? "")} disabled={!origins.length}
+            <label>Saved origin <select aria-label="Sampled origin" value={originId} disabled={!bundle || !origins.length}
               onChange={e=>chooseOrigin(e.target.value)}>
               {!origins.length && <option value="">No saved origins</option>}
               {origins.map((row,index)=><option key={row.path_id} value={String(row.path_id)}>
                 {String(row.origin_at).slice(11,19)} · {index+1}/{origins.length}
               </option>)}
             </select></label>
-            <button type="button" className="toolbar-button" aria-label="Next origin" disabled={originIndex>=origins.length-1}
+            <button type="button" className="toolbar-button" aria-label="Next origin" disabled={!canNavigateOrigins || originIndex>=origins.length-1}
               onClick={()=>chooseOrigin(String(origins[originIndex+1].path_id))}><ChevronRight size={15}/></button>
           </div>
         </div>}
-        reference={reference} payload={payload} loading={origins.length>0 && !block.error && !observed}
-        errorMessage={block.error} baseHeight={350} initialFitMode="all_loaded" />
+        reference={reference} payload={payload} loading={origins.length>0 && !request.error && !observed}
+        errorMessage={request.error} baseHeight={350} initialFitMode="all_loaded" />
       </Suspense>
-      {response.error && <p className="review-empty" role="status">{response.error}
+      {request.error && <p className="review-empty" role="status">{fallbackPath
+        ? "This saved view contains one origin. Load a newer evaluation to navigate between origins."
+        : request.error}
         {hasNewEvaluation && ` Load step ${integer(latestSamples.step)} to open this selection.`}</p>}
       {visiblePath?.prediction_saved && <div className="review-table-scroll"><table className="review-table"><thead><tr>
         {["Horizon","Target close (ET)","Actual close $","Forecast open $","Forecast high $","Forecast low $","Forecast close $","Signed close error $"].map(label=><th key={label}>{label}</th>)}

@@ -84,7 +84,8 @@ class Handler(SimpleHTTPRequestHandler):
                                                     args["id"][0], args["timeframe"][0],
                                                     block=route == "forecast-block",
                                                     include_context=args.get("context", ["1"])[0] != "0",
-                                                    side=args.get("side", ["trade"])[0])
+                                                    side=args.get("side", ["trade"])[0],
+                                                    linked_origins=args.get("origin", ()))
                 else:
                     raise KeyError(route)
             else:

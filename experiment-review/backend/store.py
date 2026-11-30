@@ -386,11 +386,14 @@ class Store:
         start = (page-1)*size
         return dict(document, total=len(rows), rows=(present+missing)[start:start+size])
 
-    def forecast_path(self, run, scope, step, identity, timeframe, *, block=False, include_context=True, side="trade"):
-        from candles import chart, load_forecast_paths
+    def forecast_path(self, run, scope, step, identity, timeframe, *, block=False, include_context=True,
+                      side="trade", linked_origins=()):
+        from candles import SIDE_OFFSETS, chart, load_forecast_paths
 
         if scope not in DETAIL_SCOPES:
             raise KeyError(scope)
+        if linked_origins and (not block or timeframe != "all" or len(linked_origins) > 64):
+            raise ValueError("Invalid forecast block origin selection")
         folder = self.folder(run)
         archive = artifact(folder, f"forecast-paths-{scope}.npz")
         try:
@@ -398,15 +401,14 @@ class Store:
             archived_step, paths = load_forecast_paths(archive, info.st_mtime_ns, info.st_size)
         except FileNotFoundError:
             archived_step = None
-        if archived_step == step:
-            saved = paths[identity]
-        else:
+        if archived_step != step:
             path = artifact(folder, f"forecast-paths-{scope}.json")
             info = path.stat()
             document = detail_document(path, info.st_mtime_ns, info.st_size)
             if document.get("step") != step:
                 raise KeyError("Forecast paths belong to another evaluation")
-            saved = document["paths"][identity]
+            paths = document["paths"]
+        saved = paths[identity]
         manifest = get_json(artifact(folder, "manifest.json"))
         source = manifest.get("arguments", {}).get("unique_release")
         if not source:
@@ -418,7 +420,20 @@ class Store:
         model_data = manifest.get("execution_model", {}).get("data", {})
         if not release or release.get("hash") != model_data.get("parent_hash", model_data.get("hash")):
             raise ValueError("Certified release identity differs")
-        return chart(certificate.parent, saved, timeframe, block=block, include_context=include_context, side=side)
+        frames = chart(certificate.parent, saved, timeframe, block=block, include_context=include_context, side=side)
+        if not linked_origins:
+            return frames
+        # Resolve every requested path from the same archive generation. A
+        # rolling writer can publish a new step while this response is built.
+        selected = {key: paths[key] for key in dict.fromkeys(linked_origins)}
+        if any((path["session"], path["sha"]) != (saved["session"], saved["sha"])
+               for path in selected.values()):
+            raise ValueError("Forecast origins must belong to the same certified block")
+        return dict(frames=frames, paths={
+            key: {side: chart(certificate.parent, path, timeframe, include_context=False, side=side)
+                  for side in SIDE_OFFSETS}
+            for key, path in selected.items()
+        })
 
     def keys(self, run):
         self.folder(run)
