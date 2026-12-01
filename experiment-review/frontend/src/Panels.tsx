@@ -115,13 +115,14 @@ function ForecastDiagnostics({ report, horizon }: { report?: Report; horizon: st
   </div>;
 }
 
-export function Breakdown({ report, selected, onSelect, bucket, setBucket, reports, horizon, setHorizon, reportId }:
+export function Breakdown({ report, selected, onSelect, bucket, setBucket, reports, horizon, setHorizon, reportId, unit }:
   { report?: Report; selected?: Evaluation; onSelect: (id: string) => void; bucket: Bucket | null;
-    setBucket: (b: Bucket | null) => void; reports: Evaluation[]; horizon: string; setHorizon: (h: string) => void; reportId: string }) {
+    setBucket: (b: Bucket | null) => void; reports: Evaluation[]; horizon: string; setHorizon: (h: string) => void;
+    reportId: string; unit?: Run["progress_unit"] }) {
   const [metric, setMetric] = useLocal("experiment-review:breakdown-metric","skill");
   const [view, setView] = useLocal("experiment-review:breakdown-view","heatmap");
   const [metricFilter,setMetricFilter] = useState("");
-  const barReport = report?.progress_unit === "bars";
+  const barReport = unit === "bars" || report?.progress_unit === "bars";
   const v2 = report?.move_grouping_version === 2;
   const stem = v2 ? "fine_move_v2" : "fine_move";
   const prices = v2 ? pricesV2 : pricesV2.slice(0, 4).concat("$100+");
@@ -153,6 +154,9 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
   const shownScalars = barReport ? scalarRows.filter(([key])=>key.toLowerCase().includes(metricFilter.trim().toLowerCase()))
     : scalarRows.slice(0,100);
   const rawPriceRange = valueRange(scalarRows.filter(([key])=>RAW_PRICE_MAE.test(key)).map(([,error])=>error));
+  if (barReport && !report) {
+    return <p className="review-empty">Reconstruction metrics will appear after the first evaluation.</p>;
+  }
   return <>
     <div className="review-panel-controls">
       <label>Evaluation <select aria-label="Evaluation" value={reportId} onChange={e => onSelect(e.target.value)}>
@@ -252,10 +256,10 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
             title={`${p} · ${m} bps · ${integer(n)} pairs${score===undefined?"":` · ${number(score,1)}% skill`}`}>{number(shown,metric==="count"?0:metric==="close_mae"?4:1)}</button>
         </td>;
       })}</tr>)}</tbody></table></div>}
-    <p className="review-muted">{visibleView==="diagnostics"
+    {!barReport && <p className="review-muted">{visibleView==="diagnostics"
       ? "Recall is the share of each actual move class that the forecast correctly identifies."
       : v2 ? "Exact flat is separate from nonzero moves inside 1 bp." : "Legacy buckets are displayed in bps. The center includes moves within ±1 bp."}
-      {bucket && ` Selected · ${prices[bucket.price] ?? "—"} · ${moves[bucket.move] ?? "—"} bps.`}</p>
+      {bucket && ` Selected · ${prices[bucket.price] ?? "—"} · ${moves[bucket.move] ?? "—"} bps.`}</p>}
   </>;
 }
 

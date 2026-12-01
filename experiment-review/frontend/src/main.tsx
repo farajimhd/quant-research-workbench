@@ -126,6 +126,7 @@ function App() {
     if (id==="breakdown") return <>
       {evalResponse.error && <p role="status" className="review-muted">{evalResponse.error}</p>}
       <Breakdown report={selectedReport} selected={selected} reports={reports} reportId={selected?.id ?? ""}
+        unit={run.progress_unit}
         onSelect={selectReport} bucket={bucket} setBucket={setBucket} horizon={horizon}
         setHorizon={h=>{setHorizon(h);setBucket(null);}} />
     </>;

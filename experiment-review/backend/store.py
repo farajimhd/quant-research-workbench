@@ -208,7 +208,9 @@ class Store:
                     state=state, stage=p.get("stage"), step=p.get("step"), saved=receipt.get("step"),
                     updated=updated, indexed=indexed, journal_bytes=size, rejected=rejected,
                     dataset=(model.get("data") or {}).get("hash") if isinstance(model,dict) else None,
-                    revision=manifest.get("execution_source") or spec.get("revision"),
+                    revision=manifest.get("execution_source") or spec.get("revision") or (
+                        manifest.get("source") if manifest.get("progress_unit") == "bars" else None),
+                    progress_unit="bars" if manifest.get("progress_unit") == "bars" else "origins",
                     pass_index=p.get("epoch"), passes=p.get("epochs"), fraction=p.get("pass_fraction"),
                     rate=rate, pass_eta=eta, origins=p.get("done")))
         return sorted(result,key=lambda item: (item["state"] != "running", item["name"]))

@@ -163,7 +163,7 @@ export function RunProgress({ run, onClose }: { run?: Run; onClose: () => void }
   const s=source.data;
   const pass=s?.pass_index ?? run?.pass_index;
   const epochs=s?.epochs ?? run?.passes;
-  const unit=s?.progress_unit ?? "origins";
+  const unit=s?.progress_unit ?? run?.progress_unit ?? "origins";
   const rate=(n?: number|null)=>n==null?"—":integer(Math.round(n))+` ${unit}/s`;
   const validationUnit=unit==="bars"?"bars":"sessions";
   const validationTotal=s?.validation_total ?? s?.validation_sessions;

@@ -4,7 +4,7 @@ export type Run = {
   id: string; name: string; family: string; state: string; stage?: string; step?: number;
   saved?: number; updated?: number; indexed: number; journal_bytes: number; rejected: number;
   dataset?: string; revision?: string; pass_index?: number; passes?: number; fraction?: number;
-  rate?: number; pass_eta?: number; origins?: number;
+  rate?: number; pass_eta?: number; origins?: number; progress_unit?: "bars" | "origins";
 };
 export type Evaluation = { id: string; scope: string; step?: number; origins?: number; sessions?: number; loss?: number };
 export type Report = Record<string, number | string | null>;
