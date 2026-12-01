@@ -39,7 +39,7 @@ def objective(decoder, out, logs, valid, *, price=.5, activity=.5, coordinate=.1
               encoded_targets=None, return_original=False, return_components=False):
     """Phase0 V7/V29 coordinates and weighted price/activity families per frame."""
     code, observed = encoded_targets if encoded_targets is not None else coordinates(logs, valid)
-    ratio = torch.arange(18, device=valid.device) == 5
+    ratio = torch.arange(18, device=valid.device) == (5 if not out.get("supervise_raw_trade_count", False) else -1)
     keep = torch.where(ratio, observed, valid)
     pred = torch.where(ratio, out["code"], out["logs"])
     target = torch.where(ratio, code, logs)

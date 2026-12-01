@@ -409,7 +409,9 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
     start = interval = time.perf_counter()
     gradients = gradients_type(model, teacher, args)
     pass_floor = getattr(args, "pass_cosine_floor", None)
-    fixed_rate = cosine_by_pass(args.learning_rate, pass_floor, pass_index, args.passes) if pass_floor else None
+    fixed_rate = getattr(args, "fixed_learning_rate", None)
+    if fixed_rate is None and pass_floor:
+        fixed_rate = cosine_by_pass(args.learning_rate, pass_floor, pass_index, args.passes)
     if fixed_rate is not None:
         for group in optimizer.param_groups:
             group["lr"] = fixed_rate

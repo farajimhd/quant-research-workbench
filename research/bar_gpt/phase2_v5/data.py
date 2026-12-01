@@ -218,7 +218,7 @@ def log_grid(raw, valid):
 
 
 
-def packed_pools(teacher, pools, device, cached):
+def packed_pools(teacher, pools, device, cached, *, coordinate_bank=False):
     """Prepare all five pools in one GPU transform, keeping timeframe boundaries explicit."""
     lengths = [len(pool) for pool in pools]
     widths = [((n + 63) // 64) * 64 for n in lengths]
@@ -238,11 +238,12 @@ def packed_pools(teacher, pools, device, cached):
     if cached:
         frame_ids = torch.from_numpy(np.repeat(np.asarray(FRAMES, dtype=np.int64),
                                                np.asarray(widths) // 64)).to(device, non_blocking=True)
-        features = bar_features(teacher, logs, valid, clocks, frame_ids)
-    return [(raw[r], valid[r], clocks[r], logs[r], features[r] if cached else None) for r in slices]
+        features = bar_features(teacher, logs, valid, clocks, frame_ids, coordinates_only=coordinate_bank)
+    return [(raw[r], valid[r], clocks[r], logs[r],
+             tuple(x[r] for x in features) if coordinate_bank else features[r] if cached else None) for r in slices]
 
 
-def bar_features(teacher, logs, valid, clocks, frame_ids):
+def bar_features(teacher, logs, valid, clocks, frame_ids, *, coordinates_only=False):
     """Build reusable bar features for aligned timeframe pools."""
     slots = clocks.reshape(-1, 64)
     assembled = BarInputTransformV1.assemble(logs.reshape(-1, 64, 18), valid.reshape(-1, 64, 18),
@@ -258,6 +259,8 @@ def bar_features(teacher, logs, valid, clocks, frame_ids):
     code, market = coordinates(x[:,:18],v[:,:18])
     features = torch.cat((code,x[:,18:]),-1)
     observed = torch.cat((market,v[:,18:]),-1)
+    if coordinates_only:
+        return features, observed, v
     safe = torch.where(observed,features,teacher.mean)
     scaled = (safe-teacher.mean)/teacher.scale
     scaled = torch.where(teacher.geometry_mask,torch.asinh(scaled),scaled)
