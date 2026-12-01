@@ -131,6 +131,8 @@ type Status = {
   next_step?: number; next_eta?: number; eval_eta?: number; eval_scope?: string;
   evaluation?: { step?: number; origins?: number; loss?: number; origins_per_second?: number; seconds?: number };
   validation_state?: string; validation_sessions?: number; validation_done?: number;
+  validation_total?: number; progress_unit?: "bars" | "origins";
+  preparation?: { done?: number; total?: number; rate?: number } | null;
   target_policy?: { version: string; price: string; activity: string; shape: string } | null;
   lr_schedule?: { start: number; end: number } | null;
 };
@@ -161,14 +163,18 @@ export function RunProgress({ run, onClose }: { run?: Run; onClose: () => void }
   const s=source.data;
   const pass=s?.pass_index ?? run?.pass_index;
   const epochs=s?.epochs ?? run?.passes;
-  const rate=(n?: number|null)=>n==null?"—":integer(Math.round(n))+" origins/s";
+  const unit=s?.progress_unit ?? "origins";
+  const rate=(n?: number|null)=>n==null?"—":integer(Math.round(n))+` ${unit}/s`;
+  const validationUnit=unit==="bars"?"bars":"sessions";
+  const validationTotal=s?.validation_total ?? s?.validation_sessions;
+  const prep=s?.preparation;
   const evaluation=s?.evaluation;
   const state=s?.validation_state;
   const valPercentage=state==="complete"?1:state==="pending"?0:
-    s?.validation_done!=null && s.validation_sessions ? s.validation_done/s.validation_sessions : undefined;
+    s?.validation_done!=null && validationTotal ? s.validation_done/validationTotal : undefined;
   const valLabel=state==="complete"?`Complete · pass ${integer(pass)}`:state==="running"?
-    (s?.validation_done==null?"Waiting for first count":`${integer(s.validation_done)} / ${integer(s.validation_sessions)} sessions`):
-    (s?.validation_sessions==null?"Waiting for coverage":`Pending · ${integer(s.validation_sessions)} sessions`);
+    (s?.validation_done==null?"Waiting for first count":`${integer(s.validation_done)} / ${integer(validationTotal)} ${validationUnit}`):
+    (validationTotal==null?"Waiting for coverage":`Pending · ${integer(validationTotal)} ${validationUnit}`);
   const age=s?.updated==null?undefined:Math.max(0,Date.now()/1000-s.updated);
   return <section className="review-progress" id="review-panel-progress" aria-labelledby="review-progress-title">
     <header className="review-progress-header">
@@ -182,11 +188,14 @@ export function RunProgress({ run, onClose }: { run?: Run; onClose: () => void }
     {!run ? <p className="review-empty">Select an experiment to see its progress.</p> :
       <div className="review-progress-body">
         <section className="review-progress-primary">
+          {prep && <ProgressRow label="Preparing bar pools"
+            value={prep.total && prep.done!=null?prep.done/prep.total:undefined}
+            detail={`${integer(prep.done)} / ${integer(prep.total)} sessions${prep.rate==null?"":` · ${number(prep.rate,1)} sessions/s`}`}/>}
           <ProgressRow label="Overall training" value={s?.overall}
             detail={s?.completed_epochs!=null && epochs!=null
               ? `${integer(s.completed_epochs)} of ${integer(epochs)} epochs completed` : "Waiting for epoch count"}/>
           <ProgressRow label="Current pass" value={s?.pass_fraction ?? run.fraction}
-            detail={s?.pass_total!=null?`${integer(s.pass_done)} / ${integer(s.pass_total)} origins · pass ${integer(pass)} of ${integer(epochs)}`:
+            detail={s?.pass_total!=null?`${integer(s.pass_done)} / ${integer(s.pass_total)} ${unit} · pass ${integer(pass)} of ${integer(epochs)}`:
               `Pass ${integer(pass)} of ${integer(epochs)}`}/>
           <ProgressRow label="Full validation" value={valPercentage} detail={valLabel}/>
         </section>
@@ -197,7 +206,8 @@ export function RunProgress({ run, onClose }: { run?: Run; onClose: () => void }
             ["Optimizer step",integer(run.step)],["Saved step",integer(s?.saved ?? run.saved)],
             ["GPU / memory",s?.gpu==null?"—":`${number(s.gpu,0)}% · ${number(s.gpu_mib==null?null:s.gpu_mib/1024,1)} GiB`],
             ["GPU power",s?.power==null?"—":`${number(s.power,0)} W`],
-            ["Trained origins",integer(run.origins)],["Pass origins left",integer(s?.origins_left)],
+            [unit==="bars"?"Trained bars":"Trained origins",integer(run.origins)],
+            [unit==="bars"?"Pass bars left":"Pass origins left",integer(s?.origins_left)],
           ]}/>
           <Metrics title="Evaluation & estimates" items={[
             ["Latest evaluation",s?.eval_scope ? `${s.eval_scope} · step ${integer(evaluation?.step)}`:"—"],

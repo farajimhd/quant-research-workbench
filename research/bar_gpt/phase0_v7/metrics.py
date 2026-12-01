@@ -25,6 +25,7 @@ class Metrics:
 
     def __init__(self, device="cpu"):
         self.windows = 0
+        self.bars = 0
         self.loss = torch.zeros((), device=device, dtype=torch.float64)
         # Six legacy fields allow reuse of the existing candle/range report.
         self.raw = torch.zeros(6, 18, 6, device=device, dtype=torch.float64)
@@ -57,7 +58,7 @@ class Metrics:
         self.average_ratio = torch.zeros(6, 2, device=device, dtype=torch.float64)
 
     @torch.no_grad()
-    def add(self, model, out, values, valid, batch):
+    def add(self, model, out, values, valid, batch, *, adjacent=True):
         """Reduce one complete batch; no CPU loop over bars or observations."""
         target = batch.raw.double()
         predicted = raw_values(out["logs"])
@@ -144,7 +145,7 @@ class Metrics:
             torch.where(band_mask[..., None], band_values, 0).reshape(-1, 3),
         )
 
-        y = target.reshape(-1, 64, 3, 6)
+        y = target.unflatten(-1, (3, 6))
         p = predicted.reshape_as(y)
         m = keep.reshape_as(y)
         opened, high, low, close = y[..., :4].unbind(-1)
@@ -158,7 +159,6 @@ class Metrics:
         self.violations[4] += complete.sum()
         self.violations[5] += (m[..., 0] & m[..., 3] & (po <= 0)).sum()
         self.violations[6] += (m[..., 1] & m[..., 2] & (pl <= 0)).sum()
-        self.violations[7] += (m[:, 1:, :, 3] & m[:, :-1, :, 3] & (pc[:, :-1] <= 0)).sum()
 
         def percent_change(a, b):
             return 100 * (a / torch.where(b > 0, b, 1) - 1)
@@ -178,31 +178,33 @@ class Metrics:
             m[..., 1] & m[..., 2] & (pl > 0),
             frame,
         )
-        self.moves.moves(
-            "consecutive_close",
-            percent_change(close[:, 1:], close[:, :-1]),
-            percent_change(pc[:, 1:], pc[:, :-1]),
-            m[:, 1:, :, 3] & m[:, :-1, :, 3] & (pc[:, :-1] > 0),
-            frame,
-        )
-        activity_target = target.index_select(-1, self.activity_indices)
-        activity_prediction = predicted.index_select(-1, self.activity_indices)
-        activity_keep = keep.index_select(-1, self.activity_indices)
-        actual_delta = activity_target[:, 1:] - activity_target[:, :-1]
-        predicted_delta = activity_prediction[:, 1:] - activity_prediction[:, :-1]
-        pair_mask = activity_keep[:, 1:] & activity_keep[:, :-1]
-        # Classes: down=0, unchanged=1, up=2. Balanced accuracy prevents a large
-        # unchanged population from hiding a systematically wrong moving class.
-        actual_class = actual_delta.sign().long() + 1
-        predicted_class = predicted_delta.sign().long() + 1
-        activity_group = (
-            frame[:, None, None] * 6 + torch.arange(6, device=target.device)[None, None, :]
-        )
-        indices = activity_group * 9 + actual_class * 3 + predicted_class
-        self.activity_confusion.scatter_add_(0, indices.flatten(), pair_mask.double().flatten())
+        if adjacent:
+            self.violations[7] += (m[:, 1:, :, 3] & m[:, :-1, :, 3] & (pc[:, :-1] <= 0)).sum()
+            self.moves.moves(
+                "consecutive_close",
+                percent_change(close[:, 1:], close[:, :-1]),
+                percent_change(pc[:, 1:], pc[:, :-1]),
+                m[:, 1:, :, 3] & m[:, :-1, :, 3] & (pc[:, :-1] > 0),
+                frame,
+            )
+            activity_target = target.index_select(-1, self.activity_indices)
+            activity_prediction = predicted.index_select(-1, self.activity_indices)
+            activity_keep = keep.index_select(-1, self.activity_indices)
+            actual_delta = activity_target[:, 1:] - activity_target[:, :-1]
+            predicted_delta = activity_prediction[:, 1:] - activity_prediction[:, :-1]
+            pair_mask = activity_keep[:, 1:] & activity_keep[:, :-1]
+            # Balanced accuracy prevents unchanged bars from hiding a weak moving class.
+            actual_class = actual_delta.sign().long() + 1
+            predicted_class = predicted_delta.sign().long() + 1
+            activity_group = (
+                frame[:, None, None] * 6 + torch.arange(6, device=target.device)[None, None, :]
+            )
+            indices = activity_group * 9 + actual_class * 3 + predicted_class
+            self.activity_confusion.scatter_add_(0, indices.flatten(), pair_mask.double().flatten())
         loss, _ = objective(model, out, values, valid)
         self.loss += loss.double() * len(values)
         self.windows += len(values)
+        self.bars += target.shape[0] * target.shape[1]
 
     def result(self):
         """Transfer bounded aggregates once; derive human/W&B-friendly scalars."""
@@ -212,7 +214,7 @@ class Metrics:
             raise ValueError("Unknown timeframe in metrics")
         base = dict(
             windows=self.windows,
-            bars=self.windows * 64,
+            bars=self.bars,
             loss=float(self.loss / self.windows),
             nonfinite=int(self.violations[0]),
             raw=self.raw.cpu().tolist(),

@@ -293,7 +293,10 @@ class Store:
         split = [row for row in data.get("split_counts", []) if row.get("split") == 1]
         n_sessions = sum(row.get("sessions",0) for row in split) if split else final.get("sessions")
         n_origins = sum(row.get("eligible",0) for row in split) if split else final.get("origins")
-        counter = (progress.get("validation_sessions"), progress.get("validation_done"))
+        bar_run = manifest.get("progress_unit") == "bars"
+        validation_total = progress.get("validation_total", n_origins) if bar_run else n_sessions
+        counter = ((progress.get("validation_done"), validation_total) if bar_run else
+                   (progress.get("validation_sessions"), progress.get("validation_done")))
         cycle = (epoch, step) if active and stage == "full validation" else None
         with self.lock:
             previous_cycle, previous_counter, confirmed = self.validation_counters.get(run, (None, None, None))
@@ -313,9 +316,14 @@ class Store:
             next_step=next_step, next_eta=dev_eta, saved=checkpoint.get("step"), updated=updated,
             eval_scope=latest[0], evaluation=latest[1], eval_eta=eta(n_origins,latest[1].get("origins_per_second")),
             validation_state=val_state, validation_sessions=n_sessions,
-            validation_done=confirmed if val_state=="running" else None,
+            validation_total=validation_total,
+            validation_done=(counter[0] if bar_run else confirmed) if val_state=="running" else None,
+            progress_unit="bars" if bar_run else "origins",
+            preparation=({"done": progress.get("preparation_done"), "total": progress.get("preparation_total"),
+                          "rate": progress.get("preparation_rate")}
+                         if bar_run and stage == "Preparing bar pools" else None),
             target_policy=target_policy,
-            lr_schedule=schedule if target_policy else None,
+            lr_schedule=schedule if target_policy or bar_run else None,
         )
         return result
 

@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { CurveChart } from "./Chart";
 import { integer, number, value, useLocal, useRead, movesV1, movesV2, pricesV2,
   type Run, type Report, type Evaluation, type Points, type Detail } from "./data";
@@ -120,6 +120,8 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
     setBucket: (b: Bucket | null) => void; reports: Evaluation[]; horizon: string; setHorizon: (h: string) => void; reportId: string }) {
   const [metric, setMetric] = useLocal("experiment-review:breakdown-metric","skill");
   const [view, setView] = useLocal("experiment-review:breakdown-view","heatmap");
+  const [metricFilter,setMetricFilter] = useState("");
+  const barReport = report?.progress_unit === "bars";
   const v2 = report?.move_grouping_version === 2;
   const stem = v2 ? "fine_move_v2" : "fine_move";
   const prices = v2 ? pricesV2 : pricesV2.slice(0, 4).concat("$100+");
@@ -147,16 +149,20 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
   const showError = visibleView==="dollars" || visibleView==="prices"
     || (visibleView==="heatmap" && metric==="close_mae");
   const scalarRows = horizons.length ? [] : Object.entries(report ?? {})
-    .filter((entry): entry is [string,number]=>typeof entry[1]==="number" && entry[0]!=="step").slice(0,100);
+    .filter((entry): entry is [string,number]=>typeof entry[1]==="number" && entry[0]!=="step");
+  const shownScalars = barReport ? scalarRows.filter(([key])=>key.toLowerCase().includes(metricFilter.trim().toLowerCase()))
+    : scalarRows.slice(0,100);
   const rawPriceRange = valueRange(scalarRows.filter(([key])=>RAW_PRICE_MAE.test(key)).map(([,error])=>error));
   return <>
     <div className="review-panel-controls">
       <label>Evaluation <select aria-label="Evaluation" value={reportId} onChange={e => onSelect(e.target.value)}>
         {reports.map(r => <option key={r.id} value={r.id}>{r.scope} · {integer(r.step)} · {r.id.replace(".json","")}</option>)}
       </select></label>
-      <label>Horizon <select aria-label="Horizon" value={horizon} onChange={e => setHorizon(e.target.value)}>
-        {[...new Set([horizon,...horizons])].map(k => <option key={k}>{k}</option>)}</select></label>
-      {visibleView==="heatmap" && <label>Show <select aria-label="Displayed metric" value={metric} onChange={e => setMetric(e.target.value)}>
+      {barReport && <label>Filter metrics <input type="search" value={metricFilter}
+        onChange={e=>setMetricFilter(e.target.value)} placeholder="Timeframe or metric"/></label>}
+      {!barReport && <label>Horizon <select aria-label="Horizon" value={horizon} onChange={e => setHorizon(e.target.value)}>
+        {[...new Set([horizon,...horizons])].map(k => <option key={k}>{k}</option>)}</select></label>}
+      {!barReport && visibleView==="heatmap" && <label>Show <select aria-label="Displayed metric" value={metric} onChange={e => setMetric(e.target.value)}>
         <option value="skill">MAE skill (%)</option><option value="direction_accuracy_pct">Direction hit (%)</option>
         <option value="close_mae">MAE ($)</option><option value="count">Pairs</option>
       </select></label>}
@@ -165,9 +171,11 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
         <option value="prices">Price summary</option><option value="diagnostics">Timeframe diagnostics</option></select></label>}
     </div>
     <div className="review-evidence">
-      <span>Step <b>{integer(selected?.step)}</b></span><span>Origins <b>{integer(selected?.origins)}</b></span>
-      <span>Model MAE <b {...errorColor(mae,baseline)}>{mae===undefined ? "—" : `$${number(mae,4)}`}</b></span>
-      <span>Last-close MAE <b>{baseline===undefined ? "—" : `$${number(baseline,4)}`}</b></span>
+      <span>Step <b>{integer(selected?.step)}</b></span><span>{barReport?"Bars":"Origins"} <b>{integer(selected?.origins)}</b></span>
+      {barReport ? <span>Metrics <b>{integer(shownScalars.length)} of {integer(scalarRows.length)}</b></span> : <>
+        <span>Model MAE <b {...errorColor(mae,baseline)}>{mae===undefined ? "—" : `$${number(mae,4)}`}</b></span>
+        <span>Last-close MAE <b>{baseline===undefined ? "—" : `$${number(baseline,4)}`}</b></span>
+      </>}
     </div>
     {pairRange && <div className="review-breakdown-key">
       {pairRange.min===pairRange.max ? <span>Nonempty buckets · {integer(pairRange.min)} pairs each</span>
@@ -196,7 +204,7 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
           {rawPriceRange && <span className="review-spectrum-legend">Raw price MAE <ErrorLegend range={rawPriceRange} unit="$"/></span>}
         </div>}
       <div className="review-table-scroll"><table className="review-table"><thead><tr>
-        <th>Evaluation metric</th><th>Value</th></tr></thead><tbody>{scalarRows.map(([key,v])=><tr key={key}>
+        <th>Evaluation metric</th><th>Value</th></tr></thead><tbody>{shownScalars.map(([key,v])=><tr key={key}>
           <th>{key}</th><td {...(RAW_PRICE_MAE.test(key) ? errorColor(v,undefined,rawPriceRange)
             : {className:key.endsWith("/moving_direction_pct") ? scoreColor(v,50) : undefined})}>
             {number(v,5)}</td></tr>)}</tbody></table></div>

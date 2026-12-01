@@ -247,7 +247,7 @@ def bar_features(teacher, logs, valid, clocks, frame_ids, *, coordinates_only=Fa
     """Build reusable bar features for aligned timeframe pools."""
     slots = clocks.reshape(-1, 64)
     assembled = BarInputTransformV1.assemble(logs.reshape(-1, 64, 18), valid.reshape(-1, 64, 18),
-                                             slots, frame_ids, slots > 0, torch.diff(slots, dim=1))
+                                             slots, frame_ids, slots > 0, torch.diff(slots, dim=1).clamp_min(0))
     x = assembled.values.reshape(-1, 27)
     v = assembled.valid.reshape(-1, 27)
     # Internal tile boundaries may fall in a real context. Pool boundaries

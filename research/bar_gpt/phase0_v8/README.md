@@ -1,0 +1,40 @@
+# Phase 0 V8
+
+V8 initializes the 32-dimensional per-bar encoder from the same V29 handoff
+used by Phase 2 V6. It updates the stem, residual blocks and embedding
+projection. The calibrated decoder stays frozen and receives only the 32D
+embedding. Each example contains one bar with V6's source-valid and causal
+time features. The reconstruction objective covers all 18 fields, using
+equal log-price and log-activity families and a coordinate loss of weight 0.1.
+
+The loader reads the five independent bar pools from the certified Phase 2
+release. It builds a disk-backed, restartable union by instrument, timeframe
+and timestamp. Only byte-identical repeats are removed. Distinct published
+adjustment bases or validity records at the same time are retained. It rejects
+pre-2026 warm-up bars from the 2026 held-out split and draws training bars
+from pre-2026 training sessions. The original Phase 0 validation has no
+certified 2026 bars, so this run uses the Phase 2 holdout.
+
+Each pass visits every row in the sealed training union once. Shuffle order
+is pinned by pass and block. AdamW keeps a fixed learning rate within a pass.
+The ten cosine values include 1e-5 for pass 1 and 1e-6 for pass 10. Validation
+reconstructs independent bars and reports original-unit errors, candle and
+range directions, quote and eligibility diagnostics, and embedding statistics.
+The run reports locally to Experiment Review.
+
+Launch the following command from the hash-verified laptop snapshot with the
+laptop ml4t environment and PYTHONDONTWRITEBYTECODE=1.
+
+```powershell
+python -B -u -m research.bar_gpt.phase0_v8.run_train `
+  --parent C:/TradingML/runtimes/bar_gpt/phase2-v6-midpoint-separate-full20-20261130 `
+  --output C:/TradingML/runtimes/bar_gpt/phase0-v8-v29-phase2-full10-20261201 `
+  --source-revision <immutable-git-revision>
+```
+
+Set the runtime's STOP marker for a graceful pause. Once operator intent
+permits restart, use the same output, revision and flags with `--resume`.
+The trainer restores the checkpoint's optimizer, RNG and bar cursor.
+`checkpoint_last.pt` and `checkpoint_best.pt` contain the updated per-bar
+encoder parameters. Rebuild the V29 model from the pinned teacher and
+calibration and apply those parameters to consume the new encoder.
