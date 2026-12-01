@@ -27,6 +27,24 @@ class SampleRelease(EligibleRelease):
         return index, session
 
 
+def latest_references(logs, valid, endpoints):
+    values, last = anchor_logs(logs, valid)
+    selected = last[endpoints]
+    known = selected >= endpoints[:, None] - 63
+    channels = torch.arange(values.shape[-1], device=logs.device)
+    resolved = torch.where(known, values[selected.clamp_min(0), channels], 0.)
+    # The certified gate guarantees that this exact completed trade close is valid.
+    resolved[:, 0] = logs[endpoints, 3]
+    known[:, 0] = valid[endpoints, 3]
+    return resolved, known
+
+
+def select_policy(refs, price, activity):
+    prices = refs[..., :1] if price == "local" else refs[:, :1, :1].expand(-1, 5, -1)
+    quantities = refs[..., 1:] if activity == "local" else refs[:, :1, 1:].expand(-1, 5, -1)
+    return torch.cat((prices, quantities), -1)
+
+
 class JointSession(DeviceSession):
     def __init__(self, session, teacher, token_batch, device, *, price, activity,
                  reuse=True, metrics=True, **options):
@@ -46,13 +64,7 @@ class JointSession(DeviceSession):
             ends = torch.as_tensor(session.endpoints[:, frame], device=device, dtype=torch.int64)
             ends_by_frame.append(ends + offset)
             endpoints, inverse = ends.unique(return_inverse=True)
-            values, last = anchor_logs(logs, valid)
-            row = last[endpoints]
-            channels = torch.arange(values.shape[-1], device=device)
-            known = row >= endpoints[:, None] - 63
-            resolved = torch.where(known, values[row.clamp_min(0), channels], 0.)
-            # The certified gate guarantees the completed trade close.
-            resolved[:, 0] = logs[endpoints, 3]
+            resolved, _ = latest_references(logs, valid, endpoints)
             refs.append(resolved[inverse])
             self.loss_anchors.append((logs[endpoints], valid[endpoints], inverse))
             if metrics:
@@ -67,10 +79,7 @@ class JointSession(DeviceSession):
         self.rows = torch.stack(ends_by_frame, -1)
         self.bank, observed, filtered = (torch.cat(fields) for fields in zip(*physical))
         self.features = (self.bank, observed, filtered)
-        refs = torch.stack(refs, 1)
-        prices = refs[..., :1] if price == "local" else refs[:, :1, :1].expand(-1, 5, -1)
-        quantities = refs[..., 1:] if activity == "local" else refs[:, :1, 1:].expand(-1, 5, -1)
-        self.references = torch.cat((prices, quantities), -1)
+        self.references = select_policy(torch.stack(refs, 1), price, activity)
         self.reuse = reuse and price == activity == "local"
         raw, _, valid, _ = self.targets[0]
         mid, valid_quote, self.quote = quote_context(raw[self.rows[:, 0]], valid[self.rows[:, 0]])

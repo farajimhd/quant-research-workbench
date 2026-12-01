@@ -35,3 +35,12 @@ python -B -m research.bar_gpt.phase2_v7.run_trials --parent <stopped-v6> --outpu
 
 Runtime outputs include the cohort and profile receipts, per-arm manifests,
 comparison, checkpoints and winner audit. This command runs bounded trials.
+
+For target-only training, use `research.bar_gpt.phase2_v7.run_target_trials`
+with the same three arguments. It uses all V6 input transforms, the frozen
+V29 per-bar path, and the saved V6 forecaster. Only the repurposed readout
+rows are recentered. It compares each of the four target policies against
+an inherited V6 control on the same V7 cohorts, with matched short passes
+and fresh AdamW for each arm. Evaluation includes a separate audit for the
+selected target policy and the V6 control. The large-batch profile measures
+the standard 8,192-origin update path with both policies.

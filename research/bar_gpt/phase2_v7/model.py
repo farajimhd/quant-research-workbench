@@ -45,6 +45,25 @@ def raw_reference(anchors):
                         price, price, price, price, ask, asks), -1)
 
 
+def decode_targets(code, ref, scale, center, embedding=None):
+    """Convert relative V7 output rows to the inherited native log schema."""
+    relative_code = code * scale + center
+    market = decode(relative_code) + ref
+    # Keep V6's isolated first trade-close geometry while preserving
+    # the numerical definition of every OHLC field.
+    close, body, high, low = relative_code[:, 0, :4].unbind(-1)
+    closed = close.detach()
+    opened = closed + body
+    shape = torch.stack((opened, torch.maximum(opened, closed) + high,
+                         torch.minimum(opened, closed) - low), -1)
+    market[:, 0, :3] = shape + ref[:, 0, :3]
+    native_code = relative_code.clone()
+    native_code[..., 5] += ref[..., 4] - ref[..., 5]
+    return dict(logs=market, code=native_code, normalized=code, relative_code=relative_code,
+                reference=ref, separate_trade_close=True, supervise_raw_trade_count=True,
+                embedding=embedding)
+
+
 class JointForecast(nn.Module):
     def __init__(self, teacher, previous):
         super().__init__()
@@ -112,31 +131,22 @@ class JointForecast(nn.Module):
         with torch.autocast(ends.device.type, enabled=False):
             slots = self.net.head.heads(latent.float()).reshape(len(ends), -1, 32)
             code = F.linear(slots, self.teacher.decoder.weight, self.teacher.decoder.bias)
-            relative_code = code * self.output_scale + self.output_center
             ref = raw_reference(anchors.index_select(1, self.slot_frame))
-            market = decode(relative_code) + ref
-            # Keep V6's isolated first trade-close geometry while preserving
-            # the numerical definition of every OHLC field.
-            close, body, high, low = relative_code[:, 0, :4].unbind(-1)
-            closed = close.detach()
-            opened = closed + body
-            shape = torch.stack((opened, torch.maximum(opened, closed) + high,
-                                 torch.minimum(opened, closed) - low), -1)
-            market[:, 0, :3] = shape + ref[:, 0, :3]
-            native_code = relative_code.clone()
-            native_code[..., 5] += ref[..., 4] - ref[..., 5]
-            return dict(logs=market, code=native_code, normalized=code, relative_code=relative_code,
-                        reference=ref, separate_trade_close=True, supervise_raw_trade_count=True,
-                        embedding=latent.float())
+            return decode_targets(code, ref, self.output_scale, self.output_center, latent.float())
 
 
-def objective(model, prediction, target, valid, anchors, weights, alignment_weight):
+def coordinate_errors(prediction, target, valid, scale):
     relative, known = coordinates(torch.where(valid, target - prediction["reference"], 0.), valid)
     known[..., 5] = valid[..., 5]
-    error = (prediction["relative_code"] - relative) / model.output_scale
+    error = (prediction["relative_code"] - relative) / scale
     prediction["relative_coordinate_error"] = F.smooth_l1_loss(
         torch.where(known, error, 0.), torch.zeros_like(error), reduction="none")
     prediction["encoded_targets"] = coordinates(torch.where(valid, target, 0.), valid)
+    return known
+
+
+def objective(model, prediction, target, valid, anchors, weights, alignment_weight):
+    coordinate_errors(prediction, target, valid, model.output_scale)
     result = forecast_objective(model.teacher, prediction, target, valid, weights, anchors[:2])
     return result + alignment_weight * consistency.loss(
         consistency.sums(prediction["logs"], target, valid, anchors[-1]))
