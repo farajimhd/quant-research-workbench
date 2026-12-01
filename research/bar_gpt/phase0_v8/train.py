@@ -46,6 +46,64 @@ def prepare(teacher, records):
     return tuple(torch.cat(values) for values in zip(*blocks))
 
 
+def pack_records(records, *, pinned=True):
+    """Pack the independent columns into one aligned host allocation."""
+    groups = {}
+    for frame, rows in records:
+        groups.setdefault(frame, []).append(rows)
+    frames = sorted(groups)
+    lengths = [sum(map(len, groups[f])) for f in frames]
+    widths = [(size+63)//64*64 for size in lengths]
+    size = sum(widths)
+    host = torch.empty(106*size, dtype=torch.uint8, pin_memory=pinned)
+    storage = host.numpy()
+    raw = storage[:72*size].view(np.float32).reshape(size,18)
+    valid = storage[72*size:90*size].view(np.bool_).reshape(size,18)
+    clocks = storage[90*size:98*size].view(np.int64)
+    previous = storage[98*size:106*size].view(np.int64)
+    start = 0
+    slices = []
+    for frame, length, width in zip(frames, lengths, widths):
+        stop = start
+        slices.append(slice(start,start+length))
+        for rows in groups[frame]:
+            section = slice(stop, stop+len(rows))
+            raw[section], valid[section] = rows["values"], rows["valid"]
+            clocks[section], previous[section] = rows["end_us"], rows["previous_us"]
+            stop += len(rows)
+        end = start+width
+        raw[stop:end] = 0
+        valid[stop:end] = False
+        clocks[stop:end] = 0
+        previous[stop:end] = 0
+        start = end
+    return host, frames, widths, slices
+
+
+def prepare_packed_host(teacher, plan):
+    """Transfer all columns once and assemble all timeframes together on the GPU."""
+    host, frames, widths, slices = plan
+    size = sum(widths)
+    device = teacher.mean.device
+    packed = host.to(device, non_blocking=True)
+    raw = packed[:72*size].view(torch.float32).reshape(size,18)
+    valid = packed[72*size:90*size].view(torch.bool).reshape(size,18)
+    clocks = packed[90*size:98*size].view(torch.int64)
+    previous = packed[98*size:106*size].view(torch.int64)
+    frame_ids = torch.from_numpy(np.repeat(frames, np.asarray(widths)//64)).to(device, non_blocking=True)
+    row_frames = frame_ids[:,None].expand(-1,64).reshape(-1)
+    logs = log_grid(raw,valid)
+    features = bar_features(teacher,logs,valid,clocks,frame_ids)
+    gap = clocks - previous
+    normalized = (torch.log1p(gap.double()/row_frames).float()-teacher.mean[22])/teacher.scale[22]
+    features[:,18] = 0.
+    features[:,22,0] = torch.where(features[:,22,1].bool(),normalized,0.)
+    features[:,22] = torch.where((gap>0)[:,None],features[:,22],0.)
+    values = (features,logs,features[:,:18,2].bool(),raw,valid,row_frames)
+    return tuple(torch.cat([value[region] for region in slices]) if len(slices)>1 else value[slices[0]]
+                 for value in values)
+
+
 class Update:
     def __init__(self, teacher, optimizer, batch, *, bf16, graph):
         self.teacher, self.optimizer = teacher,optimizer

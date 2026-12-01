@@ -22,7 +22,8 @@ from ..phase2_v5.data import prefetch_sessions
 from ..phase2_v6.run_eligible import laptop_preflight, parent_state
 from .data import bar_group, prepared_blocks, read_block, source_groups
 from .model import enable_bar_encoder
-from .train import Evaluation, Update, learning_rate, prepare
+from .train import (Evaluation, Update, learning_rate, pack_records, prepare,
+                    prepare_packed_host)
 
 
 SEED = 51771
@@ -49,7 +50,18 @@ def resume_manifest(old, config, args, store):
     if old["arguments"]["pilot_groups"] != args.pilot_groups:
         raise ValueError("Pilot and full run cannot share an identity")
     previous = old.get("execution_source", old["source"])
-    if previous == args.source_revision and args.upgrade_preparation_from is None:
+    if previous == args.source_revision and not (args.upgrade_preparation_from or args.upgrade_training_from):
+        return old
+    if args.upgrade_training_from:
+        if (not args.resume or args.pilot_groups or args.upgrade_training_from != previous
+                or previous == args.source_revision or not (store/"dataset.json").is_file()
+                or not (args.output/"checkpoint_last.pt").is_file()
+                or not (args.output/"checkpoint_last.proof.json").is_file()):
+            raise ValueError("A training pipeline upgrade requires the sealed dataset and a resumable checkpoint")
+        old.setdefault("training_contract_source", previous)
+        old["execution_source"] = args.source_revision
+        old.setdefault("training_pipeline_revisions", []).append(
+            dict(previous=previous, revision=args.source_revision))
         return old
     if (not args.resume or args.upgrade_preparation_from != previous
             or previous == args.source_revision or args.pilot_groups
@@ -115,10 +127,15 @@ def preparation(args, source, release, groups, store, reporter, stopped, limit=0
     return result
 
 
-def batches(store, parts, workers, *, seed, cursor=(0,0), cap=None):
+def batches(store, parts, workers, *, seed, cursor=(0,0), cap=None, packed=False):
     blocks = prepared_blocks(parts, seed=seed, max_bars=BLOCK)
     blocks = itertools.islice(enumerate(blocks), cursor[0], cap)
-    return prefetch_sessions(blocks, lambda i, block: (i, read_block(store,block)), workers)
+
+    def load(index, block):
+        rows = read_block(store,block)
+        return index, pack_records(rows) if packed else rows
+
+    return prefetch_sessions(blocks, load, workers)
 
 
 def evaluate(teacher, parts, args, store, bf16, step, epoch, reporter, stopped, *, full, batch,
@@ -256,7 +273,7 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract):
             reporter.update(stage="training",epoch=epoch+1,pass_origins_done=consumed,
                             learning_rate=lr, validation_sessions=0, validation_done=0)
             loader = iter(batches(store,dataset["parts"][0],args.workers,
-                                  seed=SEED+epoch,cursor=(block_index,offset)))
+                                  seed=SEED+epoch,cursor=(block_index,offset),packed=True))
             last_report, last_count = perf_counter(), epoch*total+consumed
             while not stopped():
                 waited = perf_counter()
@@ -264,8 +281,8 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract):
                 loader_wait += perf_counter()-waited
                 if following is None:
                     break
-                index, records = following
-                values = prepare(teacher,records)[:3]
+                index, packed = following
+                values = prepare_packed_host(teacher,packed)[:3]
                 rng = torch.Generator(device="cuda").manual_seed(SEED+epoch*100_000_019+index)
                 order = torch.randperm(len(values[0]),device="cuda",generator=rng)
                 for start in range(offset,len(order),batch):
@@ -322,6 +339,7 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract):
                 save(args.output/"checkpoint_best.pt")
     except InterruptedError:
         save()
+        reporter.update(step=step, done=epoch*total+consumed, pass_origins_done=consumed)
         raise
 
 
@@ -331,8 +349,11 @@ def main():
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--source-revision", required=True)
     cli.add_argument("--resume", action="store_true")
-    cli.add_argument("--upgrade-preparation-from",
-                     help="On resume, acknowledge the previous revision before changing only the preparation code")
+    upgrade = cli.add_mutually_exclusive_group()
+    upgrade.add_argument("--upgrade-preparation-from",
+                         help="On resume, acknowledge the previous revision before changing only preparation")
+    upgrade.add_argument("--upgrade-training-from",
+                         help="Resume a verified checkpoint after a bit-exact training pipeline change")
     cli.add_argument("--pilot-groups",type=int,default=0)
     cli.add_argument("--prepare-workers",type=int,default=12)
     cli.add_argument("--workers",type=int,default=6)
@@ -341,8 +362,9 @@ def main():
     if not 1<=args.prepare_workers<=24 or not 1<=args.workers<=16 or args.validation_every<1 or args.pilot_groups<0:
         cli.error("Invalid loader, cadence or pilot options")
     args.output= args.output.resolve()
-    if args.upgrade_preparation_from and not (args.resume and (args.output/"manifest.json").is_file()):
-        cli.error("A preparation upgrade requires an existing run and --resume")
+    if (args.upgrade_preparation_from or args.upgrade_training_from) and not (
+            args.resume and (args.output/"manifest.json").is_file()):
+        cli.error("An execution upgrade requires an existing run and --resume")
     args.device = "cuda"
     args.parent = args.parent.resolve()
     parent, checkpoint, certificate = run_config(args)
@@ -400,7 +422,8 @@ def main():
                 for split,row in enumerate(dataset["counts"])])
             config["profile_settings"] = setting
             shared.write_json(write,config)
-            contract = dict(source=args.source_revision, teacher=handoff, data=dataset["hash"],
+            contract = dict(source=config.get("training_contract_source",args.source_revision),
+                            teacher=handoff, data=dataset["hash"],
                             optimizer="AdamW-fused",objective="log-native-huber-coordinates-v1",
                             batch=setting["batch"],bf16=setting["bf16"],seed=SEED,
                             schedule=config["model"]["schedule"])

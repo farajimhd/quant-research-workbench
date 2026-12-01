@@ -24,6 +24,11 @@ upgrade can reuse completed parts with `--resume --upgrade-preparation-from
 
 Each pass visits every row in the sealed training union once. Shuffle order
 is pinned by pass and block. AdamW keeps a fixed learning rate within a pass.
+Loader workers pack each upcoming block into one pinned host buffer, and
+training transfers the block and transforms its timeframes together. A
+verified pipeline-only change can resume an existing optimizer and cursor
+with `--resume --upgrade-training-from <previous-revision>` while retaining
+the original training contract.
 The ten cosine values include 1e-5 for pass 1 and 1e-6 for pass 10. Validation
 reconstructs independent bars and reports original-unit errors, candle and
 range directions, quote and eligibility diagnostics, and embedding statistics.
