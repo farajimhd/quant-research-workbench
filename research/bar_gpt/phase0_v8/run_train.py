@@ -42,6 +42,27 @@ def run_config(args):
     return parent["execution_model"], checkpoint, Path(settings["unique_release"])
 
 
+def resume_manifest(old, config, args, store):
+    for key in ("version", "warm_start", "dataset_source"):
+        if old[key] != config[key]:
+            raise ValueError(f"Resume manifest differs: {key}")
+    if old["arguments"]["pilot_groups"] != args.pilot_groups:
+        raise ValueError("Pilot and full run cannot share an identity")
+    previous = old.get("execution_source", old["source"])
+    if previous == args.source_revision and args.upgrade_preparation_from is None:
+        return old
+    if (not args.resume or args.upgrade_preparation_from != previous
+            or previous == args.source_revision or args.pilot_groups
+            or (store/"dataset.json").exists()
+            or any(args.output.glob("checkpoint*"))):
+        raise ValueError("A source change requires an explicit preparation-only upgrade before dataset sealing")
+    # Existing part receipts still bind the exact same source, layout, and rows.
+    old["execution_source"] = args.source_revision
+    old.setdefault("preparation_revisions", []).append(
+        dict(previous=previous, revision=args.source_revision))
+    return old
+
+
 def scalar_metrics(report, prefix):
     return {prefix + key: float(value) for key, value in {**report, **report["metrics"]}.items()
             if isinstance(value, (float, int, np.number)) and math.isfinite(value)}
@@ -310,6 +331,8 @@ def main():
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--source-revision", required=True)
     cli.add_argument("--resume", action="store_true")
+    cli.add_argument("--upgrade-preparation-from",
+                     help="On resume, acknowledge the previous revision before changing only the preparation code")
     cli.add_argument("--pilot-groups",type=int,default=0)
     cli.add_argument("--prepare-workers",type=int,default=12)
     cli.add_argument("--workers",type=int,default=6)
@@ -318,6 +341,8 @@ def main():
     if not 1<=args.prepare_workers<=24 or not 1<=args.workers<=16 or args.validation_every<1 or args.pilot_groups<0:
         cli.error("Invalid loader, cadence or pilot options")
     args.output= args.output.resolve()
+    if args.upgrade_preparation_from and not (args.resume and (args.output/"manifest.json").is_file()):
+        cli.error("A preparation upgrade requires an existing run and --resume")
     args.device = "cuda"
     args.parent = args.parent.resolve()
     parent, checkpoint, certificate = run_config(args)
@@ -338,13 +363,7 @@ def main():
                       model=dict(schedule=dict(kind="cosine_once_per_completed_pass",passes=EPOCHS,start=1e-5,end=1e-6)))
         write = args.output/"manifest.json"
         if write.exists():
-            old = read(write)
-            for key in ("version","source","warm_start","dataset_source"):
-                if old[key] != config[key]:
-                    raise ValueError(f"Resume manifest differs: {key}")
-            if old["arguments"]["pilot_groups"] != args.pilot_groups:
-                raise ValueError("Pilot and full run cannot share an identity")
-            config = old
+            config = resume_manifest(read(write),config,args,store)
         shared.write_json(write,config)
         reporter = shared.Reporter(args.output,config,"disabled",upload_files=False)
         try:

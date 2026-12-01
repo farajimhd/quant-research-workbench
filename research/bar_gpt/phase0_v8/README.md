@@ -15,6 +15,13 @@ pre-2026 warm-up bars from the 2026 held-out split and draws training bars
 from pre-2026 training sessions. The original Phase 0 validation has no
 certified 2026 bars, so this run uses the Phase 2 holdout.
 
+Preparation workers keep up to 64 MiB of accepted bar rows in memory per
+instrument. Larger instruments use bounded chronological scratch partitions.
+Both paths publish identical output parts and verify the source and output
+hashes. Before the dataset is sealed, a verified preparation-only source
+upgrade can reuse completed parts with `--resume --upgrade-preparation-from
+<previous-revision>`. The original and effective revisions remain recorded.
+
 Each pass visits every row in the sealed training union once. Shuffle order
 is pinned by pass and block. AdamW keeps a fixed learning rate within a pass.
 The ten cosine values include 1e-5 for pass 1 and 1e-6 for pass 10. Validation

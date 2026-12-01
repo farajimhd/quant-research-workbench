@@ -1,9 +1,10 @@
 """Build a restartable physical-bar union from the sealed Phase 2 catalog."""
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 import hashlib
 import io
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import polars as pl
@@ -18,6 +19,7 @@ BAR_BYTES = np.dtype(f"V{BAR.itemsize}")
 ROW = np.dtype(BAR.descr + [("previous_us", "<i8")])
 MONTH_BUCKET_US = 28 * 86_400_000_000
 VALIDATION_END = clock("2027-01-01", 4)
+BUFFER_BYTES = 64 * 2**20  # Per worker. The complete group spills if it exceeds this.
 
 
 def source_groups(certificate):
@@ -52,8 +54,9 @@ def unique_bars(records):
     return records[np.r_[True, ~repeated]]
 
 
-def bar_group(source, runtime, split, instrument, files, *, authority, stopped=lambda: False):
-    """Spill each clock bucket separately so memory scales with one month."""
+def bar_group(source, runtime, split, instrument, files, *, authority, stopped=lambda: False,
+              buffer_bytes=BUFFER_BYTES):
+    """Keep small instruments in memory and preserve the existing disk path for larger ones."""
     root = runtime / ("train" if split == 0 else "validation") / instrument
     root.mkdir(parents=True, exist_ok=True)
     proof = root/"complete.json"
@@ -66,11 +69,23 @@ def bar_group(source, runtime, split, instrument, files, *, authority, stopped=l
             if not (runtime/part["path"]).is_file():
                 raise FileNotFoundError(runtime/part["path"])
         return value
-    from uuid import uuid4
     scratch = root/f"scratch-{uuid4().hex}"
     scratch.mkdir()
     counts = {"read":0,"other_year":0,"accepted_exposures":0,"unique":0}
     handles = OrderedDict()
+    buffered = defaultdict(list)
+    buffered_bytes = 0
+    spilling = buffer_bytes == 0
+
+    def spill(path, rows):
+        stream = handles.pop(path,None)
+        if stream is None:
+            if len(handles) >= 40:
+                handles.popitem(last=False)[1].close()
+            stream = path.open("ab")
+        handles[path] = stream
+        rows.tofile(stream)
+
     try:
         for rel, sha in files:
             if stopped():
@@ -90,25 +105,38 @@ def bar_group(source, runtime, split, instrument, files, *, authority, stopped=l
                     counts["accepted_exposures"] += len(rows)
                     if not len(rows):
                         continue
+                    # Slices below share this entire allocation. Count it once,
+                    # before taking any slices, to keep the per-worker bound.
+                    if not spilling:
+                        buffered_bytes += rows.nbytes
+                        if buffered_bytes > buffer_bytes:
+                            for path, chunks in buffered.items():
+                                for chunk in chunks:
+                                    spill(path,chunk)
+                            buffered.clear()
+                            spilling = True
                     buckets = rows["end_us"] // MONTH_BUCKET_US
                     boundaries = np.r_[0, np.flatnonzero(np.diff(buckets)) + 1, len(rows)]
                     for left,right in zip(boundaries[:-1],boundaries[1:]):
                         path = scratch/f"{frame:011d}-{buckets[left]:06d}.raw"
-                        stream = handles.pop(path,None)
-                        if stream is None:
-                            if len(handles) >= 40:
-                                handles.popitem(last=False)[1].close()
-                            stream = path.open("ab")
-                        handles[path] = stream
-                        rows[left:right].tofile(stream)
+                        if spilling:
+                            spill(path,rows[left:right])
+                        else:
+                            buffered[path].append(rows[left:right])
     finally:
         for stream in handles.values():
             stream.close()
     records = []
     previous = {}
-    for shard in sorted(scratch.glob("*.raw")):
+    for shard in sorted(scratch.glob("*.raw") if spilling else buffered):
         frame = int(shard.stem.split("-")[0])
-        source_rows = unique_bars(np.fromfile(shard, dtype=BAR))
+        if spilling:
+            raw_rows = np.fromfile(shard, dtype=BAR)
+        else:
+            chunks = buffered.pop(shard)
+            raw_rows = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
+            del chunks
+        source_rows = unique_bars(raw_rows)
         times = source_rows["end_us"]
         distinct, inverse = np.unique(times, return_inverse=True)
         before = np.r_[previous.get(frame, distinct[0]), distinct[:-1]]
@@ -126,7 +154,8 @@ def bar_group(source, runtime, split, instrument, files, *, authority, stopped=l
             raise ValueError(f"Physical bar part readback differs: {final}")
         counts["unique"] += len(result)
         records.append(dict(path=final.relative_to(runtime).as_posix(),frame=frame,bars=len(result),sha256=sha))
-        shard.unlink()
+        if spilling:
+            shard.unlink()
     scratch.rmdir()
     value = dict(binding=binding, split=split, instrument=instrument, sessions=len(files), counts=counts,
                  parts=records)
