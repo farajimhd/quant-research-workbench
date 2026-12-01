@@ -212,8 +212,13 @@ def main():
                         raise TimeoutError("V7 arm missed its evaluation deadline")
                     v5.write_json(args.output/"development-latest.json", dict(step=step, **end))
                     reporter.log(v5.report_metrics(end, "development/"), step)
+                    state = model.state_dict()
+                    # The shared writer validates model tensors for finiteness.
+                    # Preserve versioned bar-transform state separately.
+                    tensors = {key:value for key, value in state.items() if torch.is_tensor(value)}
+                    extra = {key:value for key, value in state.items() if not torch.is_tensor(value)}
                     v5.save_checkpoint(args.output/"checkpoint_last.pt", dict(
-                        contract=contract, model=model.state_dict(), optimizer=optimizer.state_dict(),
+                        contract=contract, model=tensors, model_extra=extra, optimizer=optimizer.state_dict(),
                         rng=v5.rng_state(), cursor=profile_result["cursor"], step=step))
                     comparison["arms"][name] = dict(initial=summarize(initial), development=summarize(end),
                                                      training=profile_result)
@@ -236,7 +241,7 @@ def main():
             teacher.load_state_dict(teacher_state)
             model, optimizer = fresh(args, teacher, parent, precision)
             winner_state = v5.load_checkpoint(args.output/"checkpoint_last.pt", contract)
-            model.load_state_dict(winner_state["model"])
+            model.load_state_dict({**winner_state["model"], **winner_state["model_extra"]})
             final = evaluate(args, model, audit, factory)
             v5.write_json(args.output/"evaluation-audit.json", dict(step=winner_state["step"], scope="audit", **final))
             comparison.update(winner=winner, audit=summarize(final), complete=True)
