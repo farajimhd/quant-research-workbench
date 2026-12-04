@@ -26,6 +26,7 @@ from .data import BarSession, ConsistencySession
 from .close_trials import CloseTrialEvaluation, CloseTrialGradients, QuoteForecast, QuoteSession
 from .mixed_data import MixedRelease
 from .run_train import LAPTOP_RUNTIME, read
+from .bar_encoder_handoff import apply_encoder, best_encoder
 from .relative_targets import RelativeEvaluation, RelativeGradients, center_readout, output_layout
 
 
@@ -38,7 +39,8 @@ CLOSE_POLICY = dict(version="first-1s-trade-close-midpoint-v1", reference="compl
 
 
 def laptop_preflight(args):
-    v5.preflight(args, runtime_root=LAPTOP_RUNTIME, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
+    runtime = Path("D:/TradingML/runtimes") if getattr(args,"bar_encoder_run",None) else LAPTOP_RUNTIME
+    v5.preflight(args, runtime_root=runtime, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
                  desktop_names=("lockapp.exe", "nvidia overlay.exe", "rtkuwp_rs5.exe", "chrome.exe",
                                 "notepad.exe", "xboxidp.exe"),
                  desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
@@ -266,15 +268,21 @@ def main():
     cli.add_argument("--consistency-weight", type=float, help="Fork a stopped eligible run with aligned OHLC supervision")
     cli.add_argument("--relative-targets", action="store_true",
                      help="Start a fresh 20-pass raw price ratio and activity coordinate ratio run")
+    cli.add_argument("--bar-encoder-run", type=Path,
+                     help="Fork the stopped midpoint V6 using the best checkpoint of completed Phase 0 V8")
     opt = cli.parse_args()
     promote = opt.promote_midpoint_trial is not None
+    swap = opt.bar_encoder_run is not None
     if ((opt.resume or promote) and opt.profile_sessions
-            or not (opt.resume or promote) and not opt.eligibility
+            or not (opt.resume or promote or swap) and not opt.eligibility
             or not 1 <= opt.workers <= 32 or not 1 <= opt.session_lanes <= 4
             or not 0 <= opt.profile_sessions <= 8192 or opt.compare_mixed and not opt.profile_sessions):
         cli.error("Invalid resume, eligibility or bounded loader settings")
     output = opt.output.resolve()
     fork = opt.consistency_weight is not None
+    if swap and (not opt.parent or opt.eligibility or fork or opt.relative_targets
+                 or opt.profile_sessions or opt.ticker_symbols or output.exists()):
+        cli.error("Encoder swap requires a stopped midpoint parent and a new run directory")
     if promote and (fork or opt.relative_targets or opt.eligibility or output.exists()):
         cli.error("Midpoint promotion inherits eligibility and requires a new output directory")
     if opt.relative_targets and (opt.resume or fork or opt.compare_mixed):
@@ -292,7 +300,7 @@ def main():
     else:
         config, parent, origin = parent_state(opt.parent.resolve())
     previous = config["execution_model"]
-    relative_policy = previous.get("relative_targets") if opt.resume or promote else None
+    relative_policy = previous.get("relative_targets") if opt.resume or promote or swap else None
     close_policy = CLOSE_POLICY if promote else previous.get("trade_close_policy")
     if close_policy and (close_policy != CLOSE_POLICY or not relative_policy):
         cli.error("Unsupported trade-close policy")
@@ -301,12 +309,17 @@ def main():
             cli.error("Relative targets require a cross-timeframe V6 parent with mixed sessions")
         relative_policy = dict(version="last-completed-by-timeframe-v1", price="raw-ratio",
                                activity="coord-ratio", shape="absolute")
-    if not (opt.resume or promote) and previous.get("relative_targets"):
+    if not (opt.resume or promote or swap) and previous.get("relative_targets"):
         cli.error("Resume a relative-target checkpoint with --resume")
+    if swap and (not relative_policy or close_policy != CLOSE_POLICY
+                 or not previous.get("cross_timeframe") or not previous.get("optimizer_batches")):
+        cli.error("Encoder swap inherits the latest midpoint, consistency, and mixed-session contract")
     args = argparse.Namespace(**config["arguments"])
+    args.bar_encoder_run = (opt.bar_encoder_run.resolve() if swap else
+                            Path(args.bar_encoder_run) if opt.resume and getattr(args,"bar_encoder_run",None) else None)
     for key in ("teacher", "calibration", "unique_release"):
         setattr(args,key,Path(getattr(args,key)).resolve())
-    args.eligibility = Path(args.eligibility if opt.resume or promote else opt.eligibility).resolve()
+    args.eligibility = Path(args.eligibility if opt.resume or promote or swap else opt.eligibility).resolve()
     args.loss_weights = v5.LossWeights(**previous["loss_weights"])
     consistency_policy = previous.get("cross_timeframe") if opt.resume or relative_policy else None
     if fork:
@@ -319,16 +332,21 @@ def main():
         if not consistency_policy or not args.loss_weights.uses_anchor:
             cli.error("Relative targets require the prior anchor and consistency objectives")
         args.relative_modes = output_layout(relative_policy["price"], relative_policy["activity"], relative_policy["shape"])
-        args.learning_rate = previous["schedule"]["start"] if opt.resume or promote else 1e-6
-        args.pass_cosine_floor = previous["schedule"]["end"] if opt.resume or promote else 1e-5
+        if not swap:
+            args.learning_rate = previous["schedule"]["start"] if opt.resume or promote else 1e-6
+            args.pass_cosine_floor = previous["schedule"]["end"] if opt.resume or promote else 1e-5
     args.midpoint_h01 = args.separate_trade_close = bool(close_policy)
     args.component_logging, args.fine_move_diagnostics, args.forecast_evidence = True, 2, True
     args.profile_sessions = opt.profile_sessions
-    if not (opt.resume or fork or promote):
+    if not (opt.resume or fork or promote or swap):
         args.workers, args.session_lanes = opt.workers, opt.session_lanes
         if not relative_policy:
             args.mixed_sessions = opt.mixed_sessions
     mix = getattr(args,"mixed_sessions",1)
+    encoder, encoder_proof = (best_encoder(args.bar_encoder_run,previous["teacher"],origin)
+                              if args.bar_encoder_run else (None,None))
+    if opt.resume and encoder_proof != previous.get("bar_encoder_handoff"):
+        raise ValueError("Resume requires exactly the original frozen Phase 0 V8 checkpoint")
     laptop_preflight(args)
     with v5.lease(output):
         if torch.cuda.mem_get_info()[0] < 16 * 2**30:
@@ -344,6 +362,8 @@ def main():
             base_hash = previous["data"].get("parent_hash", previous["data"]["hash"])
             if frozen != previous["teacher"] or release["hash"] != base_hash:
                 raise ValueError("Warm-start teacher or source shards differ")
+            if encoder is not None:
+                apply_encoder(teacher,encoder)
             args.pass_origins_total = units.train_eligible
             merged_hash = v5.digest(dict(parent=base_hash, eligibility=units.index.seal["hash"]))
             data = dict(release, hash=merged_hash, parent_hash=base_hash, eligibility=units.index.seal["hash"],
@@ -353,6 +373,8 @@ def main():
                             candidates_per_pass=args.pass_origins_total)
             contract = dict(previous, version=VERSION, source=previous["source"] if opt.resume else opt.source_revision,
                             data=data, schedule=schedule, warm_start=origin)
+            if encoder_proof:
+                contract["bar_encoder_handoff"] = encoder_proof
             if consistency_policy:
                 contract["cross_timeframe"] = consistency_policy
             if relative_policy:
@@ -385,7 +407,7 @@ def main():
                     raise ValueError("Resume cursor differs from the eligible population")
             else:
                 model.load_state_dict(parent["model"])
-                if relative_policy:
+                if relative_policy and not swap:
                     center_readout(model, teacher, args.relative_modes)
                 saved = train_state(model, optimizer, contract)
                 if args.profile_sessions:
@@ -393,7 +415,7 @@ def main():
                     saved["model"] = {key:value.detach().cpu().clone() for key,value in saved["model"].items()}
                 else:
                     v5.save_checkpoint(checkpoint,saved)
-            if fork or opt.relative_targets or promote:
+            if fork or opt.relative_targets or promote or swap:
                 # Preserve the completed census of the same eligible population.
                 for name in ("training-target-distribution-v2.json", "ticker-symbols.json"):
                     path = (records if promote else opt.parent.resolve())/name
@@ -430,7 +452,8 @@ def main():
                 v5.write_json(output/"ticker-symbols.json", read_symbols(opt.ticker_symbols))
             report_config = dict(model=contract, execution_model=contract, execution_source=args.source_revision,
                                  arguments=vars(args), warm_start=origin, reporting="local", wandb_upload_files=False,
-                                 execution_host="ROG835", panel_title=("Phase 2 V6 · midpoint and separate close" if close_policy else
+                                 execution_host="ROG835", panel_title=("Phase 2 V6 · frozen Phase 0 V8 encoder" if encoder_proof else
+                                     "Phase 2 V6 · midpoint and separate close" if close_policy else
                                      "Phase 2 V6 · anchored ratios" if relative_policy else "Phase 2 V6 · cross-timeframe"
                                      if consistency_policy else "Phase 2 V6 · eligible origins"),
                                  training_sample_hash=v5.digest(sample.rows["path"].to_list()))

@@ -183,3 +183,20 @@ the matched comparison, and the selected checkpoint. It preserves the trial
 optimizer and cursor, the original full-data schedule, and the original run's
 STOP marker. Subsequent engineering resumes use the new run's `--resume`
 entry point.
+## Fine-tune the forecaster with the frozen Phase 0 V8 encoder
+
+Use `run_eligible --parent <stopped-midpoint-v6> --bar-encoder-run
+<completed-phase0-v8> --output <new-laptop-run> --source-revision
+<deployed-revision>` from the verified snapshot. The output belongs under
+`D:/TradingML/runtimes`. Place the deployment proof beside the output
+directory as required by the laptop preflight.
+
+The launcher checks all ten full Phase 0 validation reports and verifies
+that the best-loss report is backed by `checkpoint_best.pt`. The manifest
+binds the resulting checkpoint's hash, step, pass and validation loss.
+It loads only the per-bar weights into the original V29 teacher, freezes
+the teacher, and initializes the new forecast run from V6's trained weights.
+The new optimizer runs for 20 passes with a pass-wise cosine schedule from
+`1e-5` to `1e-6`. The data, cached bar path, forecast targets and losses
+are inherited from the midpoint V6 parent. Resume with the original output
+directory, effective source revision and `--resume`.
