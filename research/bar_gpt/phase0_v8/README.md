@@ -50,3 +50,14 @@ The trainer restores the checkpoint's optimizer, RNG and bar cursor.
 `checkpoint_last.pt` and `checkpoint_best.pt` contain the updated per-bar
 encoder parameters. Rebuild the V29 model from the pinned teacher and
 calibration and apply those parameters to consume the new encoder.
+
+## Extend the completed run
+
+Use `run_extension --extension-parent <completed-run> --output <new-run>
+--source-revision <deployed-revision> --start-lr 5e-6 --end-lr 1e-6`.
+The separate run continues the final optimizer, RNG, and global step
+for 20 more complete passes on the original sealed pools. The cosine
+schedule changes once per pass. Full validation retains the original
+holdout and runs after each pass. The extension starts with a verified
+copy of the original best, so it can select the strongest full-validation
+checkpoint across passes 1–30 without modifying the original run.

@@ -14,7 +14,7 @@ def test_best_encoder_requires_completion_and_uses_lowest_full_pass(tmp_path):
     })
     status = {"state":"running", "epochs":10, "saved_step":100, "validation_total":64}
     shared.write_json(tmp_path/"progress.json",status)
-    with pytest.raises(ValueError,match="finish all ten"):
+    with pytest.raises(ValueError,match="finish all 10"):
         best_encoder(tmp_path,teacher,parent)
 
     for number in range(1,11):

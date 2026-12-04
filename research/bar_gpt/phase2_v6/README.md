@@ -191,7 +191,7 @@ Use `run_eligible --parent <stopped-midpoint-v6> --bar-encoder-run
 `D:/TradingML/runtimes`. Place the deployment proof beside the output
 directory as required by the laptop preflight.
 
-The launcher checks all ten full Phase 0 validation reports and verifies
+The launcher checks all full Phase 0 validation reports and verifies
 that the best-loss report is backed by `checkpoint_best.pt`. The manifest
 binds the resulting checkpoint's hash, step, pass and validation loss.
 It loads only the per-bar weights into the original V29 teacher, freezes

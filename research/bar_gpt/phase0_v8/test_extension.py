@@ -1,0 +1,44 @@
+from argparse import Namespace
+
+import torch
+
+from . import run_extension as extension
+
+
+def test_extension_keeps_final_optimizer_and_earlier_best(tmp_path, monkeypatch):
+    parent = tmp_path/"original"
+    store = parent/"physical-bars"
+    store.mkdir(parents=True)
+    shared = extension.base.shared
+    dataset = dict(layout=1,source="original-release",parts=[],counts=[])
+    dataset["hash"] = shared.digest(dataset)
+    shared.write_json(store/"dataset.json",dataset)
+    teacher, forecast = {"step":7}, {"step":15}
+    schedule = dict(kind="cosine_once_per_completed_pass",passes=10,start=1e-5,end=1e-6)
+    contract = dict(source="base",teacher=teacher,data=dataset["hash"],schedule=schedule)
+    manifest = dict(version="phase0-v8-v29-single-bar",warm_start=forecast,teacher=teacher,
+                    arguments=dict(parent=str(tmp_path/"forecast"),workers=6,validation_every=2000),
+                    dataset_source={"hash":"original-release"},profile_settings={"batch":4},
+                    model=dict(schedule=schedule,data=dict(hash=dataset["hash"])))
+    shared.write_json(parent/"manifest.json",manifest)
+    shared.write_json(parent/"progress.json",dict(state="complete",epochs=10,saved_step=50,validation_total=16))
+    for number in range(1,11):
+        shared.write_json(parent/f"validation-pass-{number}.json",
+                          dict(full_split=True,data_pass=number,bars=16,step=5*number,
+                               loss=.1 if number==4 else .2))
+    for name,number in (("best",4),("last",10)):
+        shared.save_checkpoint(parent/f"checkpoint_{name}.pt",
+                               dict(contract=contract,model={"readout.weight":torch.tensor([number])},
+                                    optimizer={"state":{0:{"step":torch.tensor(number)}}},
+                                    step=5*number,cursor=[number,0,0,0],best=.1))
+    monkeypatch.setattr(extension.base,"run_config",lambda args: ({"teacher":teacher},forecast,None))
+    args = Namespace(extension_parent=parent,source_revision="extension",start_lr=5e-6,end_lr=1e-6)
+    config, continued, last, best, sealed, reused = extension.extension_state(args)
+    assert reused == store and sealed == dataset
+    assert continued["schedule"]["passes"] == 30
+    cosine = continued["schedule"]["extension"]
+    rates = [shared.cosine_by_pass(cosine["start"],cosine["end"],i,cosine["passes"]) for i in range(20)]
+    assert rates[0] == 5e-6 and rates[-1] == 1e-6
+    assert all(next_rate < rate for rate,next_rate in zip(rates,rates[1:]))
+    assert last["cursor"] == [10,0,0,0] and last["optimizer"]["state"][0]["step"].item() == 10
+    assert best["step"] == config["extension"]["inherited_best"]["step"] == 20

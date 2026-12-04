@@ -39,7 +39,8 @@ CLOSE_POLICY = dict(version="first-1s-trade-close-midpoint-v1", reference="compl
 
 
 def laptop_preflight(args):
-    runtime = Path("D:/TradingML/runtimes") if getattr(args,"bar_encoder_run",None) else LAPTOP_RUNTIME
+    runtime = (Path("D:/TradingML/runtimes")
+               if getattr(args,"bar_encoder_run",None) or getattr(args,"extension_parent",None) else LAPTOP_RUNTIME)
     v5.preflight(args, runtime_root=runtime, host="ROG835", ram_reserve_gib=24, disk_reserve_gib=40,
                  desktop_names=("lockapp.exe", "nvidia overlay.exe", "rtkuwp_rs5.exe", "chrome.exe",
                                 "notepad.exe", "xboxidp.exe"),

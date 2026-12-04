@@ -80,17 +80,21 @@ def scalar_metrics(report, prefix):
             if isinstance(value, (float, int, np.number)) and math.isfinite(value)}
 
 
+def read_dataset_seal(path, release):
+    dataset = read(path)
+    expected = dataset.pop("hash")
+    if (dataset["source"] != release["hash"] or dataset["layout"] != 1
+            or shared.digest(dataset) != expected):
+        raise ValueError("Prepared dataset source or layout changed")
+    dataset["hash"] = expected
+    return dataset
+
+
 def preparation(args, source, release, groups, store, reporter, stopped, limit=0):
     """Cache the bar union once, with a restart boundary at each instrument."""
     seal = store / ("pilot.json" if limit else "dataset.json")
     if seal.is_file():
-        dataset = read(seal)
-        expected = dataset.pop("hash")
-        if (dataset["source"] != release["hash"] or dataset["layout"] != 1
-                or shared.digest(dataset) != expected):
-            raise ValueError("Prepared dataset source or layout changed")
-        dataset["hash"] = expected
-        return dataset
+        return read_dataset_seal(seal,release)
     groups = sorted(groups, key=lambda row: (row[0] == 0, len(row[2]) if limit else -len(row[2]), row[1]))
     if limit:
         groups = [g for split in (1,0) for g in [row for row in groups if row[0]==split][:limit]]
@@ -230,7 +234,9 @@ def profile(teacher, sample, args):
     return result["selected"]
 
 
-def train(args, teacher, dataset, store, setting, reporter, stopped, contract):
+def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *, epochs=None):
+    epochs = EPOCHS if epochs is None else epochs
+    continuation = contract.get("schedule",{}).get("extension")
     batch, bf16 = setting["batch"], setting["bf16"]
     named = {k:p for k,p in teacher.named_parameters() if p.requires_grad}
     opt = torch.optim.AdamW(named.values(),lr=learning_rate(0),fused=True)
@@ -259,15 +265,17 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract):
     if not path.exists():
         save()
     last_report, last_count, loader_wait = perf_counter(), 0, 0.
-    reporter.update(step=step,saved_step=step,epoch=min(epoch+1,EPOCHS),epochs=EPOCHS,
+    reporter.update(step=step,saved_step=step,epoch=min(epoch+1,epochs),epochs=epochs,
                     pass_origins_total=total, pass_origins_done=consumed,
-                    done=epoch*total+consumed,total=EPOCHS*total,validation_total=dataset["counts"][1]["unique"])
+                    done=epoch*total+consumed,total=epochs*total,validation_total=dataset["counts"][1]["unique"])
     try:
         if step == 0 and not (args.output/"development-latest.json").is_file():
             reporter.update(stage="development")
             evaluate(teacher,dataset["parts"][1],args,store,bf16,0,1,reporter,stopped,full=False,batch=batch)
-        while epoch < EPOCHS:
-            lr = learning_rate(epoch)
+        while epoch < epochs:
+            lr = (shared.cosine_by_pass(continuation["start"],continuation["end"],
+                                       epoch-EPOCHS,continuation["passes"])
+                  if continuation else learning_rate(epoch))
             for group in opt.param_groups:
                 group["lr"] = lr
             reporter.update(stage="training",epoch=epoch+1,pass_origins_done=consumed,

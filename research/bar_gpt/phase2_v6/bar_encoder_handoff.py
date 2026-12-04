@@ -12,9 +12,10 @@ def best_encoder(root, teacher_proof, forecast_parent):
     """Verify completion and back the best pointer with all full-pass reports."""
     progress = read(root/"progress.json")
     manifest = read(root/"manifest.json")
-    if (progress["state"] != "complete" or progress["epochs"] != 10
+    passes = 30 if manifest.get("extension") else 10
+    if (progress["state"] != "complete" or progress["epochs"] != passes
             or (root/"STOP").exists()):
-        raise ValueError("Phase 0 V8 must finish all ten passes without a STOP marker")
+        raise ValueError(f"Phase 0 V8 must finish all {passes} passes without a STOP marker")
     if (manifest["version"] != "phase0-v8-v29-single-bar" or manifest["teacher"] != teacher_proof
             or manifest["warm_start"] != forecast_parent):
         raise ValueError("Phase 0 V8 provenance differs from the pinned V6 parent")
@@ -22,10 +23,10 @@ def best_encoder(root, teacher_proof, forecast_parent):
     raw = torch.load(final,map_location="cpu",weights_only=False)
     contract = raw["contract"]
     end = shared.load_checkpoint(final,contract)
-    if (end["cursor"] != [10,0,0,0] or end["step"] != progress["saved_step"]
+    if (end["cursor"] != [passes,0,0,0] or end["step"] != progress["saved_step"]
             or contract["teacher"] != teacher_proof or contract["data"] != manifest["model"]["data"]["hash"]):
         raise ValueError("Phase 0 V8 final checkpoint does not certify completion")
-    reports = [read(root/f"validation-pass-{number}.json") for number in range(1,11)]
+    reports = [read(root/f"validation-pass-{number}.json") for number in range(1,passes+1)]
     for number, report in enumerate(reports,1):
         if (not report["full_split"] or report["data_pass"] != number
                 or report["bars"] != progress["validation_total"] or not math.isfinite(report["loss"])):
