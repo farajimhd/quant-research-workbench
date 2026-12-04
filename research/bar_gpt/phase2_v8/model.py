@@ -113,7 +113,7 @@ class FormingEvaluation(FormingOutput, CachedEvaluation):
         self.alignment = torch.zeros((8, 6), device="cuda", dtype=torch.float64)
         self.losses = torch.zeros(3, device="cuda", dtype=torch.float64)
         self.forming_invalid = torch.zeros((), device="cuda", dtype=torch.int64)
-        self.offsets = torch.arange(4, device="cuda") * 5
+        self.lead_bands = torch.arange(5, device="cuda")
 
     def reset(self):
         super().reset()
@@ -140,10 +140,14 @@ class FormingEvaluation(FormingOutput, CachedEvaluation):
         pdown, pup = guessed < -threshold, guessed > threshold
         counts = torch.stack((torch.ones_like(move), (pred-target).abs(), move.abs(),
                               down, up, down & pdown, up & pup), -1)
-        fields = torch.where(keep.unflatten(-1, (3, 6))[..., 3, None], counts, 0).reshape(-1, 3, 7)
+        fields = torch.where(keep.unflatten(-1, (3, 6))[..., 3, None], counts, 0)
         lead = ((1-anchors[-2])*5).long().clamp(0, 4)
-        slot = (lead+self.offsets).reshape(-1)
-        self.grouped.flatten(0, 1).index_add_(0, slot, fields)
+        # Reduce each timeframe's five buckets as a batched matrix product.
+        # Per-batch class counts are exactly representable in FP32. Accumulate
+        # error sums across batches in FP64, with no contended per-origin atomics.
+        membership = (lead[..., None] == self.lead_bands).permute(1, 2, 0).float()
+        statistics = fields.flatten(2).transpose(0, 1).float()
+        self.grouped.add_(torch.bmm(membership, statistics).reshape_as(self.grouped))
         return (loss, original, detail) if self.args.forecast_evidence else (loss, original)
 
     def result(self, count):
@@ -157,6 +161,8 @@ class FormingEvaluation(FormingOutput, CachedEvaluation):
                 for stream, (pairs, err, naive, down, up, dh, uh) in zip(("trade", "bid", "ask"), streams):
                     prefix = f"forming/{frame}/lead{bucket+1}/{stream}/"
                     report[prefix+"pairs"] = int(pairs)
+                    report[prefix+"down_pairs"] = int(down)
+                    report[prefix+"up_pairs"] = int(up)
                     if pairs:
                         report[prefix+"comparable_close_mae"] = err/pairs
                         report[prefix+"persistence_close_mae"] = naive/pairs

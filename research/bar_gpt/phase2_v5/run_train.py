@@ -368,7 +368,7 @@ def report_metrics(report, prefix):
 
 def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, saved=None, evaluation=None,
                *, session_type=DeviceSession, gradients_type=ForecastGradients, training_sample=None,
-               update_limit=None, deadline=None):
+               update_limit=None, deadline=None, group_limit=None):
     step = saved["step"] if saved else 0
     end_step = step + update_limit if update_limit is not None else None
     cursor = tuple(saved["cursor"]) if saved else (0, 0)
@@ -459,8 +459,14 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     offset -= len(batches[skip])
                     skip += 1
                 if offset:
-                    raise ValueError("Resume cursor falls inside a mixed-session update")
-                batches = batches[skip:]
+                    migration = tuple(getattr(args, "resume_split_cursor", ()) or ())
+                    if (index, first_offset) != migration or index != first:
+                        raise ValueError("Resume cursor falls inside a mixed-session update")
+                    # Split only the first intersected batch after a declared
+                    # batch-size migration. The shuffled origin stream is unchanged.
+                    batches = (batches[skip][offset:], *batches[skip+1:])
+                else:
+                    batches = batches[skip:]
                 offset = first_offset if index == first else 0
             else:
                 batches = order[offset:].split(args.batch_size)
@@ -541,7 +547,8 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                     next_validation += args.validation_every
                     interval, prior_count = time.perf_counter(), count
             compute_seconds += time.perf_counter()-tick
-            if bounded_done() or args.profile_sessions and number+1 >= args.profile_sessions:
+            limit = group_limit or args.profile_sessions
+            if bounded_done() or limit and number+1 >= limit:
                 break
         if reporter:
             checkpoint()
@@ -558,7 +565,7 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                    last_loss=float(last_loss) if last_loss is not None else None,
                    peak_gpu_bytes=torch.cuda.max_memory_allocated())
     if not reporter:
-        if update_limit is not None:
+        if update_limit is not None or group_limit is not None:
             profile.update(cursor=cursor, pass_origins=pass_origins, schedule_candidates=candidates)
         if profile_losses:
             profile["loss_samples"] = profile_losses

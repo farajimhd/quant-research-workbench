@@ -35,3 +35,8 @@ continue an existing V8 run. Outputs and logs stay local.
 The fork preserves the V6 cursor, held-out split, RNG, and 20-pass cosine
 schedule. Adam state transfers by parameter name, with fresh slots for new
 parameters and a fresh best-checkpoint comparison for the changed objective.
+
+Use --batch-trials 8192 4096 16384 for a same-origin comparison. The study
+selects the fastest batch with comparable persistence-relative MAE, individual
+timeframe error, and directional recall. The selected profile can be passed
+to the same full-run launcher.

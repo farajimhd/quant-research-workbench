@@ -5,6 +5,7 @@ from ..v5.phase2_ar_shards.contract import BAR
 from ..v5.shards.sql import clock
 from .data import SECOND, align_children, physical_plan, prefixes
 from .objectives import Consistency, rollup
+from .batch_trials import select
 
 
 def pool(closes):
@@ -103,3 +104,14 @@ def test_observed_daily_extrema_impose_gradient_without_exact_coverage():
     loss.backward()
     assert output.grad[0, 22, 1] < 0 and output.grad[0, 22, 2] > 0
     assert output.grad[..., 3].count_nonzero() == 0
+
+
+def test_batch_selection_protects_direction_but_prefers_speed_for_close_scores():
+    def arm(score, rate, down_up):
+        return dict(quality=dict(score=score, future={"1s":.9}, forming={"1m":.9},
+                                 direction={"1s":55}, forming_direction={"1m":down_up}),
+                    training=dict(origins_per_second=rate))
+    best = arm(.9, 100, 65)
+    similar = arm(.903, 200, 64.5)
+    bad_direction = arm(.9, 400, 62)
+    assert select([best, similar, bad_direction]) is similar

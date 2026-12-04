@@ -23,6 +23,7 @@ from ..phase2_v6.close_trials import QuoteForecast
 from ..v5.checkpoint_transition_v1 import state_hash
 from .data import FormingSession
 from .model import FormingEvaluation, FormingForecast, FormingGradients
+from . import batch_trials
 
 
 VERSION = "phase2-v8-forming-latest-1s-v1"
@@ -131,6 +132,8 @@ def main():
     cli.add_argument("--profile-eval-sessions", type=int, default=24)
     cli.add_argument("--profile-loaders", nargs="+", default=("12:3", "12:2", "16:2"))
     cli.add_argument("--profile", type=Path, help="Qualified loader profile from this parent and source")
+    cli.add_argument("--batch-trials", nargs="+", type=int, help="Compare effective batch sizes on matched origins")
+    cli.add_argument("--batch-trial-groups", type=int, default=80)
     opt = cli.parse_args()
     output = opt.output.resolve()
     parent = opt.parent.resolve() if opt.parent else None
@@ -141,8 +144,11 @@ def main():
             cli.error("Resume requires the exact Phase 2 V8 contract and source")
         source, origin = None, previous["warm_start"]
     else:
-        if previous["version"] != "phase2-v6-eligible-local20" or not previous.get("bar_encoder_handoff"):
-            cli.error("Expected the full V6 run with the frozen Phase 0 V8 encoder")
+        version_ok = previous["version"] == "phase2-v6-eligible-local20" or (
+            previous["version"] == VERSION and
+            previous["cross_timeframe"]["version"] == "exact-rollups-and-covered-trade-extrema-v2")
+        if not version_ok or not previous.get("bar_encoder_handoff"):
+            cli.error("Expected a compatible full V6 or V8 run with the frozen Phase 0 V8 encoder")
         source, origin = parent_checkpoint(parent, previous)
     args = argparse.Namespace(**config["arguments"])
     for name in ("unique_release", "eligibility", "teacher", "calibration", "bar_encoder_run"):
@@ -178,6 +184,10 @@ def main():
             raise ValueError("Loader profile provenance differs")
         args.workers, args.session_lanes = (profile["selected"][key] for key in ("workers", "lanes"))
         contract["loader_profile"] = dict(path=str(opt.profile.resolve()), sha256=shared.file_hash(opt.profile))
+        if "batch_size" in profile["selected"]:
+            args.batch_size = profile["selected"]["batch_size"]
+            args.resume_split_cursor = origin["cursor"]
+            contract["optimizer_batches"] = dict(previous["optimizer_batches"], batch_size=args.batch_size)
     laptop_preflight(args)
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
@@ -195,8 +205,22 @@ def main():
             model = FormingForecast(shared.Forecast()).cuda()
             optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, fused=True)
             checkpoint = output/"checkpoint_last.pt"
-            saved = shared.load_checkpoint(checkpoint, contract) if opt.resume else transfer_state(model, optimizer, source, contract)
+            if opt.resume:
+                saved = shared.load_checkpoint(checkpoint, contract)
+            elif previous["version"] == VERSION:
+                model.load_state_dict(source["model"])
+                saved = dict(source, contract=contract, best=float("inf"))
+            else:
+                saved = transfer_state(model, optimizer, source, contract)
             matching_prefix(args, units, saved)
+            if opt.batch_trials:
+                if (opt.resume or opt.profile or opt.profile_updates or not 8 <= opt.batch_trial_groups <= 256
+                        or any(size < 1024 or size > 32768 or size % 1024 for size in opt.batch_trials)):
+                    cli.error("Batch study requires a stopped parent and bounded group and batch counts")
+                args.workers, args.session_lanes = 12, 2
+                batch_trials.run(args, units, teacher, model, optimizer, saved, opt.batch_trials,
+                                 opt.batch_trial_groups)
+                return
             if opt.profile_updates:
                 if opt.resume or opt.profile or not 1 <= opt.profile_updates <= 1024:
                     cli.error("Profile is a bounded replay from the stopped parent")
