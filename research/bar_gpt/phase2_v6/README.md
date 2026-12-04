@@ -200,3 +200,10 @@ The new optimizer runs for 20 passes with a pass-wise cosine schedule from
 `1e-5` to `1e-6`. The data, cached bar path, forecast targets and losses
 are inherited from the midpoint V6 parent. Resume with the original output
 directory, effective source revision and `--resume`.
+
+Add `--profile-sessions 512` and a separate output to replay the inherited
+batch at both ends of the timing run and compare half and double batches plus
+12 loader workers. Profiles use the same training origins and full validation
+split, with validation batch size held fixed. Adopt the completed profile
+with `--batch-profile <profile-output>/batch-profile.json`. The launcher
+binds the forecast parent, frozen encoder, dataset and selected configuration.

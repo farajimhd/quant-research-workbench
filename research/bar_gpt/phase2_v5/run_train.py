@@ -316,7 +316,8 @@ def evaluate(units, model, teacher, args, limit, reporter=None, evaluation=None,
             missing.update(dict(zip(NAMES,device.missing)))
             if collector is not None:
                 collector.start()
-            for ids in torch.arange(len(source.origins), device="cuda").split(args.batch_size):
+            for ids in torch.arange(len(source.origins), device="cuda").split(
+                    getattr(args,"validation_batch_size",args.batch_size)):
                 inputs, logs, valid, evidence = device.batch(ids, metrics=True, window_buffer=evaluation.window_buffer(len(ids)))
                 anchors = loss_context(device, ids, args)
                 evaluated = evaluation(inputs, logs, valid, evidence, anchors)

@@ -27,6 +27,7 @@ from .close_trials import CloseTrialEvaluation, CloseTrialGradients, QuoteForeca
 from .mixed_data import MixedRelease
 from .run_train import LAPTOP_RUNTIME, read
 from .bar_encoder_handoff import apply_encoder, best_encoder
+from .batch_profile import profile as profile_encoder_batches
 from .relative_targets import RelativeEvaluation, RelativeGradients, center_readout, output_layout
 
 
@@ -271,6 +272,8 @@ def main():
                      help="Start a fresh 20-pass raw price ratio and activity coordinate ratio run")
     cli.add_argument("--bar-encoder-run", type=Path,
                      help="Fork the stopped midpoint V6 using the best checkpoint of completed Phase 0 V8")
+    cli.add_argument("--batch-profile", type=Path,
+                     help="Use the qualified batch and loader settings from a matched encoder profile")
     opt = cli.parse_args()
     promote = opt.promote_midpoint_trial is not None
     swap = opt.bar_encoder_run is not None
@@ -282,8 +285,10 @@ def main():
     output = opt.output.resolve()
     fork = opt.consistency_weight is not None
     if swap and (not opt.parent or opt.eligibility or fork or opt.relative_targets
-                 or opt.profile_sessions or opt.ticker_symbols or output.exists()):
+                 or opt.compare_mixed or opt.ticker_symbols or output.exists()):
         cli.error("Encoder swap requires a stopped midpoint parent and a new run directory")
+    if opt.batch_profile and (not swap or opt.profile_sessions):
+        cli.error("A completed batch profile applies only to a fresh encoder swap")
     if promote and (fork or opt.relative_targets or opt.eligibility or output.exists()):
         cli.error("Midpoint promotion inherits eligibility and requires a new output directory")
     if opt.relative_targets and (opt.resume or fork or opt.compare_mixed):
@@ -348,6 +353,20 @@ def main():
                               if args.bar_encoder_run else (None,None))
     if opt.resume and encoder_proof != previous.get("bar_encoder_handoff"):
         raise ValueError("Resume requires exactly the original frozen Phase 0 V8 checkpoint")
+    qualification = None
+    if swap:
+        args.validation_batch_size = args.batch_size
+    if opt.batch_profile:
+        path = opt.batch_profile.resolve()
+        qualification = read(path)
+        if (not qualification["complete"] or qualification["source"] != opt.source_revision
+                or qualification["parent"] != origin or qualification["encoder"] != encoder_proof
+                or qualification["data"] != previous["data"]["hash"]
+                or qualification["validation_batch_size"] != args.validation_batch_size):
+            raise ValueError("Batch profile provenance does not match the forecast run")
+        selected = qualification["selected"]
+        args.batch_size, args.workers, args.session_lanes = selected["batch_size"],selected["workers"],selected["lanes"]
+        qualification = dict(path=str(path),sha256=v5.file_hash(path),selected=selected)
     laptop_preflight(args)
     with v5.lease(output):
         if torch.cuda.mem_get_info()[0] < 16 * 2**30:
@@ -386,6 +405,11 @@ def main():
                 contract["trade_close_policy"] = close_policy
             if mix>1:
                 contract["optimizer_batches"] = dict(policy="mixed-sessions-v1", sessions=mix, locality=args.locality)
+                if encoder_proof:
+                    contract["optimizer_batches"].update(batch_size=args.batch_size,
+                                                          validation_batch_size=args.validation_batch_size)
+            if qualification:
+                contract["batch_profile"] = qualification
             training = MixedRelease(units,mix,args.batch_size) if mix>1 else units
             model = (QuoteForecast if close_policy else BarForecast)(v5.Forecast()).cuda()
             optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, fused=True)
@@ -430,6 +454,13 @@ def main():
                 session_type = partial(QuoteSession, midpoint=True)
                 gradients_type, evaluation_type = CloseTrialGradients, CloseTrialEvaluation
             if args.profile_sessions:
+                if swap:
+                    batch,workers,lanes = args.batch_size,args.workers,args.session_lanes
+                    variants = ((batch//2,workers,lanes),(batch*2,workers,lanes),(batch,12,lanes))
+                    profile_encoder_batches(args,units,teacher,model,optimizer,saved,variants,
+                                            session_type=session_type,gradients_type=gradients_type,
+                                            evaluation_type=evaluation_type)
+                    return
                 if fork:
                     profile_consistency(args, training, units, teacher, model, optimizer, saved)
                     return
