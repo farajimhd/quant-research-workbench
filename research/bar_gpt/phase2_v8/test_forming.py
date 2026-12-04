@@ -1,0 +1,69 @@
+import numpy as np
+import torch
+
+from ..v5.phase2_ar_shards.contract import BAR
+from ..v5.shards.sql import clock
+from .data import SECOND, align_children, physical_plan, prefixes
+from .objectives import rollup
+
+
+def pool(closes):
+    rows = np.zeros(len(closes), dtype=BAR)
+    rows["end_us"] = closes
+    rows["values"] = np.arange(len(closes))[:, None] + 10
+    rows["valid"] = 1
+    return rows
+
+
+def test_forming_inputs_do_not_depend_on_future_values_or_label_availability():
+    now = clock("2026-07-28", 12)
+    origins = now + np.array((3, 10, 57)) * SECOND
+    pools = [pool(now+np.arange(1, 125)*SECOND), pool(now+np.arange(10, 131, 10)*SECOND),
+             pool(now+np.arange(60, 241, 60)*SECOND), pool([now+3600*SECOND]),
+             pool([clock("2026-07-28", 16)])]
+    targets = [np.tile(np.arange(n), (3, 1)) for n in (10, 6, 1, 1, 1)]
+    targets[0][0] += 3
+    targets[1][0] += 1
+    baseline = physical_plan(pools, targets, origins)
+    assert baseline[0][:, 0].tolist() == [0, -1, 5]
+    assert baseline[-1][0, 0, 1].sum() == 7
+    assert baseline[-1][0, 1, 1].sum() == 6
+    changed = [x.copy() for x in pools]
+    # Change 1s observations after the first as-of, and remove every available
+    # coarse target at that origin. Its model inputs must be bit-identical.
+    changed[0]["values"][3:] *= 99
+    for f in range(1, 5):
+        changed[f]["end_us"] += SECOND
+    new = physical_plan(changed, [np.full_like(t, -1) for t in targets], origins)
+    assert np.all(new[0][0] < 0)
+    for field in (1, 2, 3):
+        np.testing.assert_array_equal(new[field][0], baseline[field][0])
+
+
+def test_prefix_never_fills_a_terminal_quote_invalidation_or_dense_gap():
+    rows = pool(np.array((1, 2, 4, 5)) * SECOND)
+    rows["valid"][2, 9] = 0
+    x, valid, dense = prefixes(rows["end_us"], rows["values"], rows["valid"],
+                               np.zeros((1, 4), np.int64), np.full((1, 4), 4*SECOND))
+    assert x[0, 0, 3] == 12
+    assert not valid[0, 0, 9] and not dense[0, 0]
+    assert x[0, 0, 4] == 33
+
+
+def test_alignment_rejects_short_gap_and_does_not_allocate_an_overlap():
+    start, end, cut = (np.array([v, v, v]) for v in (0, 10, 3))
+    starts = np.array([[3, 6], [3, 7], [2, 6]])
+    ends = np.array([[6, 10], [6, 10], [6, 10]])
+    mask = align_children(starts, ends, start, end, cut, np.ones(3, bool))
+    np.testing.assert_array_equal(mask, [[True, True], [False, False], [False, False]])
+
+
+def test_rollup_preserves_snapshot_semantics_and_trains_both_extrema():
+    children = torch.tensor([[[10., 12., 9., 11., 7., 2., 10., 12., 11., 13.],
+                              [11., 13., 8., 12., 5., 1., 11., 14., 12., 15.]]], requires_grad=True)
+    values, mask = rollup(children, torch.ones_like(children, dtype=torch.bool), torch.ones(1, 2, dtype=torch.bool),
+                          torch.zeros(1, 10), torch.zeros(1, 10, dtype=torch.bool))
+    assert mask.all()
+    torch.testing.assert_close(values, torch.tensor([[10., 13., 8., 12., 12., 3., 11., 14., 12., 15.]]))
+    values.sum().backward()
+    assert children.grad[0, 1, 1] == children.grad[0, 1, 2] == 1

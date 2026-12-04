@@ -54,14 +54,14 @@ def positive_log_multiplier(value):
 
 
 class RelativeReadout:
-    def __init__(self, teacher, modes):
+    def __init__(self, teacher, modes, widths=HORIZONS):
         device = teacher.mean.device
         self.mean, self.scale = teacher.mean[:18], teacher.scale[:18]
         self.active = torch.tensor([mode != "absolute" for mode in modes], device=device)
         self.raw_ratio = torch.tensor([mode == "raw-ratio" for mode in modes], device=device)
         self.coord_ratio = torch.tensor([mode == "coord-ratio" for mode in modes], device=device)
-        self.anchor_slots = torch.tensor(list(accumulate((0, *HORIZONS[:-1]))), device=device)
-        self.slot_frame = torch.tensor([frame for frame, width in enumerate(HORIZONS) for _ in range(width)],
+        self.anchor_slots = torch.tensor(list(accumulate((0, *widths[:-1]))), device=device)
+        self.slot_frame = torch.tensor([frame for frame, width in enumerate(widths) for _ in range(width)],
                                        device=device)
         # Fixed units keep the comparison reproducible across price bands. They
         # set loss/gradient scales, without clipping valid moves or targets.
