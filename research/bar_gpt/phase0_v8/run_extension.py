@@ -1,4 +1,4 @@
-"""Continue completed Phase 0 V8 for 20 passes on the same sealed bar pools."""
+"""Continue completed Phase 0 V8 on the same sealed bar pools."""
 
 import os
 
@@ -16,13 +16,24 @@ from . import run_train as base
 
 
 ADDITIONAL_PASSES = 20
+FOLLOWUP_PASSES = 5
+FOLLOWUP_LR = 1e-6
 
 
 def extension_state(args):
     parent = args.extension_parent
     original = base.read(parent/"manifest.json")
-    if original.get("extension"):
-        raise ValueError("The extension must start from the original ten-pass run")
+    additional = getattr(args,"additional_passes",ADDITIONAL_PASSES)
+    original_passes = original["model"]["schedule"]["passes"]
+    previous_extension = original.get("extension")
+    followup = additional == FOLLOWUP_PASSES
+    if followup:
+        if original_passes != base.EPOCHS+ADDITIONAL_PASSES or not previous_extension:
+            raise ValueError("The five-pass follow-up requires the completed thirty-pass continuation")
+        if args.start_lr != FOLLOWUP_LR or args.end_lr != FOLLOWUP_LR or getattr(args,"batch_comparison",None):
+            raise ValueError("The five-pass follow-up uses fixed 1e-6 and inherits the validated batch size")
+    elif additional != ADDITIONAL_PASSES or previous_extension or original_passes != base.EPOCHS:
+        raise ValueError("The twenty-pass extension must start from the original ten-pass run")
     args.parent = Path(original["arguments"]["parent"])
     forecast, origin, _ = base.run_config(args)
     teacher = forecast["teacher"]
@@ -32,15 +43,19 @@ def extension_state(args):
     last = base.shared.load_checkpoint(path,last["contract"])
     best = base.shared.load_checkpoint(parent/"checkpoint_best.pt",last["contract"])
     final_proof = base.read(path.with_suffix(".proof.json"))
-    store = parent/"physical-bars"
+    store = Path(previous_extension["parent"])/"physical-bars" if followup else parent/"physical-bars"
     dataset = base.read_dataset_seal(store/"dataset.json",original["dataset_source"])
     if dataset["hash"] != last["contract"]["data"]:
         raise ValueError("The extension must reuse the original physical-bar corpus")
-    schedule = dict(original["model"]["schedule"], passes=base.EPOCHS+ADDITIONAL_PASSES,
-                    extension=dict(passes=ADDITIONAL_PASSES,start=args.start_lr,end=args.end_lr))
+    segment = dict(passes=additional,start=args.start_lr,end=args.end_lr)
+    if followup:
+        segment["first_pass_index"] = original_passes
+    schedule = dict(original["model"]["schedule"],passes=original_passes+additional,extension=segment)
     extension = dict(parent=str(parent), last_sha256=final_proof["sha256"],
                      last_step=last["step"], inherited_best=best_proof)
     settings = dict(original["profile_settings"])
+    if followup and previous_extension.get("batch_comparison"):
+        extension["batch_comparison"] = previous_extension["batch_comparison"]
     if getattr(args,"batch_comparison",None):
         path = args.batch_comparison.resolve()
         result = base.read(path)
@@ -70,6 +85,8 @@ def main():
     cli.add_argument("--source-revision",required=True)
     cli.add_argument("--start-lr",type=float,default=5e-6)
     cli.add_argument("--end-lr",type=float,default=1e-6)
+    cli.add_argument("--additional-passes",type=int,choices=(ADDITIONAL_PASSES,FOLLOWUP_PASSES),
+                     default=ADDITIONAL_PASSES)
     cli.add_argument("--batch-comparison",type=Path)
     cli.add_argument("--resume",action="store_true")
     args = cli.parse_args()
@@ -77,11 +94,12 @@ def main():
     args.extension_parent = args.extension_parent.resolve()
     if args.start_lr < args.end_lr:
         cli.error("The continuation must use a nonincreasing learning rate")
-    base.shared.cosine_by_pass(args.start_lr,args.end_lr,0,ADDITIONAL_PASSES)
+    base.shared.cosine_by_pass(args.start_lr,args.end_lr,0,args.additional_passes)
     args.device = "cuda"
     config,contract,last,best,dataset,store = extension_state(args)
     base.laptop_preflight(args)
     output = args.output
+    parent_passes = contract["schedule"]["passes"]-args.additional_passes
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
     with base.shared.lease(output):
@@ -92,7 +110,7 @@ def main():
                 if previous[key] != config[key]:
                     raise ValueError(f"Extension resume changed {key}")
         else:
-            for number in range(1,base.EPOCHS+1):
+            for number in range(1,parent_passes+1):
                 name = f"validation-pass-{number}.json"
                 copyfile(args.extension_parent/name,output/name)
             copyfile(args.extension_parent/"validation-final.json",output/"validation-final.json")
@@ -103,7 +121,7 @@ def main():
         stopped = lambda: (output/"STOP").exists() or (output.parent/"STOP").exists()
         try:
             if not args.resume:
-                for number in range(1,base.EPOCHS+1):
+                for number in range(1,parent_passes+1):
                     report = base.read(output/f"validation-pass-{number}.json")
                     reporter.log(base.scalar_metrics(report,"validation/"),int(report["step"]))
             teacher, identity = base.shared.teacher_for(args)

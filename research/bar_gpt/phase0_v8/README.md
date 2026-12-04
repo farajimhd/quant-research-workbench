@@ -69,3 +69,9 @@ optimizer and RNG state. Full validation uses one fixed batch size. A
 smaller size must improve validation loss on both prefixes to replace 65K.
 Pass the completed comparison to `run_extension --batch-comparison <report>`
 to bind the chosen training batch and keep validation comparable.
+
+To continue the completed thirty-pass run for another five passes, point
+`--extension-parent` at the completed continuation and pass
+`--additional-passes 5 --start-lr 1e-6 --end-lr 1e-6`. The follow-up inherits
+the selected training batch and fixed validation batch, opens the original
+sealed pools, and preserves the best full-validation checkpoint through pass 35.

@@ -275,7 +275,8 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
             evaluate(teacher,dataset["parts"][1],args,store,bf16,0,1,reporter,stopped,full=False,batch=validation_batch)
         while epoch < epochs:
             lr = (shared.cosine_by_pass(continuation["start"],continuation["end"],
-                                       epoch-EPOCHS,continuation["passes"])
+                                       epoch-continuation.get("first_pass_index",EPOCHS),
+                                       continuation["passes"])
                   if continuation else learning_rate(epoch))
             for group in opt.param_groups:
                 group["lr"] = lr

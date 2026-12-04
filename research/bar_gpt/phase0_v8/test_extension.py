@@ -1,5 +1,6 @@
 from argparse import Namespace
 
+import pytest
 import torch
 
 from . import run_extension as extension
@@ -43,6 +44,32 @@ def test_extension_keeps_final_optimizer_and_earlier_best(tmp_path, monkeypatch)
     assert all(next_rate < rate for rate,next_rate in zip(rates,rates[1:]))
     assert last["cursor"] == [10,0,0,0] and last["optimizer"]["state"][0]["step"].item() == 10
     assert best["step"] == config["extension"]["inherited_best"]["step"] == 20
+
+    prior = tmp_path/"continuation"
+    prior.mkdir()
+    config["profile_settings"] = {"batch":32768,"validation_batch":65536}
+    config["extension"]["batch_comparison"] = {"sha256":"selection"}
+    shared.write_json(prior/"manifest.json",config)
+    shared.write_json(prior/"progress.json",dict(state="complete",epochs=30,saved_step=150,validation_total=16))
+    for number in range(1,31):
+        shared.write_json(prior/f"validation-pass-{number}.json",
+                          dict(full_split=True,data_pass=number,bars=16,step=5*number,
+                               loss=.1 if number==4 else .2))
+    shared.save_checkpoint(prior/"checkpoint_last.pt",
+                           dict(last,contract=continued,step=150,cursor=[30,0,0,0]))
+    shared.save_checkpoint(prior/"checkpoint_best.pt",dict(best,contract=continued))
+    args = Namespace(extension_parent=prior,source_revision="follow-up",
+                     start_lr=1e-6,end_lr=1e-6,additional_passes=5)
+    config, new_contract, last, best, sealed, reused = extension.extension_state(args)
+    assert reused == store and sealed == dataset
+    assert new_contract["schedule"]["passes"] == 35
+    assert new_contract["schedule"]["extension"] == dict(passes=5,first_pass_index=30,start=1e-6,end=1e-6)
+    assert config["profile_settings"] == {"batch":32768,"validation_batch":65536}
+    assert config["extension"]["batch_comparison"] == {"sha256":"selection"}
+    assert last["step"] == 150 and best["step"] == 20
+    args.start_lr = 5e-6
+    with pytest.raises(ValueError,match="fixed 1e-6"):
+        extension.extension_state(args)
 
 
 def test_smaller_batch_must_improve_both_matched_prefixes():

@@ -12,7 +12,9 @@ def best_encoder(root, teacher_proof, forecast_parent):
     """Verify completion and back the best pointer with all full-pass reports."""
     progress = read(root/"progress.json")
     manifest = read(root/"manifest.json")
-    passes = 30 if manifest.get("extension") else 10
+    passes = manifest["model"]["schedule"]["passes"] if manifest.get("extension") else 10
+    if passes not in (10,30,35):
+        raise ValueError("Unrecognized Phase 0 V8 completion horizon")
     if (progress["state"] != "complete" or progress["epochs"] != passes
             or (root/"STOP").exists()):
         raise ValueError(f"Phase 0 V8 must finish all {passes} passes without a STOP marker")
