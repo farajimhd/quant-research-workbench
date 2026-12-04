@@ -50,6 +50,7 @@ def prefixes(closes, values, valid, starts, cuts):
         state = np.zeros(18, np.float64)
         keep = np.zeros(18, np.bool_)
         count = 0
+        complete_trade = True
         for i in range(len(starts)):
             start, cut = starts[i, f], cuts[i, f]
             if start != last_start:
@@ -57,6 +58,7 @@ def prefixes(closes, values, valid, starts, cuts):
                 state[:] = 0
                 keep[:] = False
                 count = 0
+                complete_trade = True
                 last_start = start
             while position < len(closes) and closes[position] <= cut:
                 for j in range(18):
@@ -64,6 +66,8 @@ def prefixes(closes, values, valid, starts, cuts):
                     # an invalidation must not be replaced with an older quote.
                     terminal = j == 9 or j == 10 or j == 15 or j == 16
                     if not valid[position, j]:
+                        if j < 6:
+                            complete_trade = False
                         if terminal:
                             keep[j] = False
                         continue
@@ -81,7 +85,7 @@ def prefixes(closes, values, valid, starts, cuts):
                 count += 1
             output[i, f] = state
             observed[i, f] = keep
-            dense[i, f] = (cut - start) >= 0 and (cut - start) == count * SECOND
+            dense[i, f] = complete_trade and (cut - start) >= 0 and (cut - start) == count * SECOND
     return output, observed, dense
 
 
