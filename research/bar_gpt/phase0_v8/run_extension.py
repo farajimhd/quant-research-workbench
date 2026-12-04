@@ -40,13 +40,25 @@ def extension_state(args):
                     extension=dict(passes=ADDITIONAL_PASSES,start=args.start_lr,end=args.end_lr))
     extension = dict(parent=str(parent), last_sha256=final_proof["sha256"],
                      last_step=last["step"], inherited_best=best_proof)
+    settings = dict(original["profile_settings"])
+    if getattr(args,"batch_comparison",None):
+        path = args.batch_comparison.resolve()
+        result = base.read(path)
+        if (not result["complete"] or result["source_checkpoint"] != final_proof["sha256"]
+                or result["dataset"] != dataset["hash"] or result["start_lr"] != args.start_lr
+                or result["validation_batch"] != settings["batch"]
+                or result["selected"] not in (16384,32768,65536)):
+            raise ValueError("Batch comparison does not match this continuation")
+        settings.update(validation_batch=settings["batch"],batch=result["selected"])
+        extension["batch_comparison"] = dict(path=str(path),sha256=base.shared.file_hash(path))
     contract = dict(last["contract"],source=args.source_revision,schedule=schedule,extension=extension)
+    contract["batch"] = settings["batch"]
     args.workers = original["arguments"]["workers"]
     args.validation_every = original["arguments"]["validation_every"]
     config = dict(version=original["version"],progress_unit="bars",source=args.source_revision,
                   warm_start=origin,teacher=teacher,dataset_source=original["dataset_source"],
                   model=dict(original["model"],schedule=schedule),extension=extension,
-                  profile_settings=original["profile_settings"],
+                  profile_settings=settings,
                   arguments=json.loads(json.dumps(vars(args),default=str)))
     return config,contract,last,best,dataset,store
 
@@ -58,6 +70,7 @@ def main():
     cli.add_argument("--source-revision",required=True)
     cli.add_argument("--start-lr",type=float,default=5e-6)
     cli.add_argument("--end-lr",type=float,default=1e-6)
+    cli.add_argument("--batch-comparison",type=Path)
     cli.add_argument("--resume",action="store_true")
     args = cli.parse_args()
     args.output = args.output.resolve()
@@ -70,6 +83,7 @@ def main():
     base.laptop_preflight(args)
     output = args.output
     torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
     with base.shared.lease(output):
         manifest = output/"manifest.json"
         if args.resume:

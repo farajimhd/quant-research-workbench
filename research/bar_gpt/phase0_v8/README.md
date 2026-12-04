@@ -61,3 +61,11 @@ schedule changes once per pass. Full validation retains the original
 holdout and runs after each pass. The extension starts with a verified
 copy of the original best, so it can select the strongest full-validation
 checkpoint across passes 1–30 without modifying the original run.
+
+Run `run_batch_comparison` with the same parent, source revision and starting
+rate and a separate output directory to compare 16K, 32K and 65K batches.
+Each size sees two matched training prefixes starting from the same weights,
+optimizer and RNG state. Full validation uses one fixed batch size. A
+smaller size must improve validation loss on both prefixes to replace 65K.
+Pass the completed comparison to `run_extension --batch-comparison <report>`
+to bind the chosen training batch and keep validation comparable.

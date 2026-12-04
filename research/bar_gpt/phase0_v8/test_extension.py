@@ -3,6 +3,7 @@ from argparse import Namespace
 import torch
 
 from . import run_extension as extension
+from .run_batch_comparison import select_batch
 
 
 def test_extension_keeps_final_optimizer_and_earlier_best(tmp_path, monkeypatch):
@@ -42,3 +43,11 @@ def test_extension_keeps_final_optimizer_and_earlier_best(tmp_path, monkeypatch)
     assert all(next_rate < rate for rate,next_rate in zip(rates,rates[1:]))
     assert last["cursor"] == [10,0,0,0] and last["optimizer"]["state"][0]["step"].item() == 10
     assert best["step"] == config["extension"]["inherited_best"]["step"] == 20
+
+
+def test_smaller_batch_must_improve_both_matched_prefixes():
+    first = {"16384":{"loss":.09},"32768":{"loss":.13},"65536":{"loss":.15}}
+    second = {"16384":{"loss":.16},"32768":{"loss":.14},"65536":{"loss":.15}}
+    assert select_batch([first,second]) == 32768
+    second["32768"]["loss"] = .15
+    assert select_batch([first,second]) == 65536

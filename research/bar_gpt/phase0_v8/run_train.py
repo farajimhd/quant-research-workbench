@@ -238,6 +238,7 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
     epochs = EPOCHS if epochs is None else epochs
     continuation = contract.get("schedule",{}).get("extension")
     batch, bf16 = setting["batch"], setting["bf16"]
+    validation_batch = setting.get("validation_batch",batch)
     named = {k:p for k,p in teacher.named_parameters() if p.requires_grad}
     opt = torch.optim.AdamW(named.values(),lr=learning_rate(0),fused=True)
     update = Update(teacher,opt,batch,bf16=bf16,graph=setting["graph"])
@@ -271,7 +272,7 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
     try:
         if step == 0 and not (args.output/"development-latest.json").is_file():
             reporter.update(stage="development")
-            evaluate(teacher,dataset["parts"][1],args,store,bf16,0,1,reporter,stopped,full=False,batch=batch)
+            evaluate(teacher,dataset["parts"][1],args,store,bf16,0,1,reporter,stopped,full=False,batch=validation_batch)
         while epoch < epochs:
             lr = (shared.cosine_by_pass(continuation["start"],continuation["end"],
                                        epoch-EPOCHS,continuation["passes"])
@@ -321,7 +322,7 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
                     if step%args.validation_every==0:
                         reporter.update(stage="development")
                         evaluate(teacher,dataset["parts"][1],args,store,bf16,step,epoch+1,
-                                 reporter,stopped,full=False,batch=batch)
+                                 reporter,stopped,full=False,batch=validation_batch)
                         reporter.update(stage="training")
                         last_report,last_count=perf_counter(),epoch*total+consumed
                 if stopped():
@@ -334,10 +335,10 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
             reporter.update(step=step,done=(epoch+1)*total,pass_origins_done=total)
             save()
             result = evaluate(teacher,dataset["parts"][1],args,store,bf16,step,epoch+1,
-                              reporter,stopped,full=True,batch=batch)
+                              reporter,stopped,full=True,batch=validation_batch)
             reporter.update(stage="training sample")
             evaluate(teacher,dataset["parts"][0],args,store,bf16,step,epoch+1,
-                     reporter,stopped,full=False,batch=batch,training_sample=True)
+                     reporter,stopped,full=False,batch=validation_batch,training_sample=True)
             new_best = best is None or result["loss"] < best
             if new_best:
                 best = result["loss"]
