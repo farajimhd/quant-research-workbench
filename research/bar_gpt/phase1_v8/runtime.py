@@ -25,7 +25,10 @@ def preflight(args, *, desktop_paths=(), desktop_names=(), runtime_root=Path('D:
             'chatgpt.exe','codex-computer-use-swift.exe','windowsterminal.exe'}
         desktop.update(desktop_names)
         other=[]
-        for line in subprocess.check_output(['nvidia-smi','--query-compute-apps=pid,process_name','--format=csv,noheader'],text=True).splitlines():
+        for line in subprocess.check_output(
+            ['nvidia-smi','--query-compute-apps=pid,process_name','--format=csv,noheader'],
+            text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).splitlines():
             fields=line.split(',',1)
             if not fields[0].strip().isdigit():continue
             pid=int(fields[0]);name=fields[1].strip().lower()

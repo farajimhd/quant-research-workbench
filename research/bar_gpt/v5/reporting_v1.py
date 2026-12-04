@@ -110,6 +110,7 @@ class Reporter:
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 if process.returncode == 0:
                     util, memory, power = map(
