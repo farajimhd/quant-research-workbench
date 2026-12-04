@@ -134,6 +134,48 @@ def test_reports_and_optional_details_stay_in_run(tmp_path):
         store.report(identity, "../evaluation-heldout.json")
 
 
+def test_training_distribution_is_bound_to_run_data_release(tmp_path):
+    folder = tmp_path / "example"
+    folder.mkdir()
+    (folder / "experiment.json").write_text("{}")
+    (folder / "manifest.json").write_text(json.dumps({
+        "model": {"data": {"hash": "parent"}},
+        "execution_model": {"data": {"hash": "active"}},
+    }))
+    store = Store(tmp_path / "index.sqlite", (tmp_path,))
+    store.refresh()
+    run = store.summaries()[0]["id"]
+    assert store.training_distribution(run) == {"available": False}
+    artifact = folder / "training-target-distribution-v2.json"
+    census = dict(release="active", data_pass=1, origins=5_119_594_040,
+                  grouping=dict(version=2, slots=["1s/h01"], price_edges=[1], move_edges_bps=[1]),
+                  counts=[[[0, 1, 0, 1, 0], [0, 0, 5_119_594_038, 0, 0]]])
+    artifact.write_text(json.dumps(census))
+    assert store.training_distribution(run)["counts"] == census["counts"]
+    artifact.write_text(json.dumps({**census, "release": "stale-parent"}))
+    with pytest.raises(ValueError, match="data release"):
+        store.training_distribution(run)
+    artifact.write_text(json.dumps({**census, "origins": 1}))
+    with pytest.raises(ValueError, match="counts"):
+        store.training_distribution(run)
+
+
+def test_training_activity_matches_metrics_on_the_same_step(tmp_path):
+    folder = tmp_path / "example"
+    folder.mkdir()
+    (folder / "experiment.json").write_text("{}")
+    (folder / "metrics.jsonl").write_text("\n".join(map(json.dumps, [
+        {"step": 1, "train/loss": 4, "train/origins_per_second": 200, "train/origins": 2000},
+        {"step": 2, "train/loss": 3, "train/learning_rate": 1e-5, "train/origins": 4000},
+        {"step": 3, "train/origins_per_second": 300},
+    ])) + "\n")
+    store = Store(tmp_path / "index.sqlite", (tmp_path,))
+    store.refresh()
+    assert store.training_activity(store.summaries()[0]["id"]) == [
+        (2, 3., None, 1e-5, 4000.), (1, 4., 200., None, 2000.),
+    ]
+
+
 def test_scoped_detail_never_uses_a_different_checkpoint_or_combines_buckets(tmp_path):
     run = tmp_path / "example"
     run.mkdir()

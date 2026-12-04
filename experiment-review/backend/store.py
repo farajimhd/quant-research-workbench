@@ -45,6 +45,35 @@ def detail_document(path, stamp, size):
     return get_json(path)
 
 
+@lru_cache(maxsize=16)
+def training_distribution_document(path, stamp, release):
+    census = get_json(path)
+    grouping = census.get("grouping")
+    origins = census.get("origins")
+    if not release or census.get("release") != release or not isinstance(grouping, dict):
+        raise ValueError("Training census does not match the run's data release.")
+    slots = grouping.get("slots")
+    prices = grouping.get("price_edges")
+    moves = grouping.get("move_edges_bps")
+    counts = census.get("counts")
+    edges_valid = all(isinstance(edges, list) and 0 < len(edges) <= 64
+                      and all(finite(edge) and edge > 0 for edge in edges)
+                      and edges == sorted(set(edges)) for edges in (prices, moves))
+    if (grouping.get("version") != 2 or not edges_valid or type(origins) is not int or origins <= 0
+            or not isinstance(slots, list) or not 0 < len(slots) <= 128
+            or any(not isinstance(slot, str) or not re.fullmatch(r"[a-z0-9]+/h[0-9]+", slot) for slot in slots)
+            or len(set(slots)) != len(slots) or not isinstance(counts, list) or len(counts) != len(slots)):
+        raise ValueError("Invalid training census schema.")
+    for bands in counts:
+        if (not isinstance(bands, list) or len(bands) != len(prices) + 1
+                or any(not isinstance(row, list) or len(row) != 2 * len(moves) + 3
+                       or any(type(count) is not int or count < 0 for count in row) for row in bands)
+                or sum(map(sum, bands)) > origins):
+            raise ValueError("Invalid training census counts.")
+    return dict(available=True, grouping=grouping, counts=counts, origins=origins,
+                release=release, data_pass=census.get("data_pass"), grouping_hash=census.get("grouping_hash"))
+
+
 
 def finite(value):
     if type(value) not in (int, float):
@@ -242,6 +271,17 @@ class Store:
         if not data:
             raise KeyError(name)
         return data
+
+    def training_distribution(self, run):
+        folder = self.folder(run)
+        path = artifact(folder, "training-target-distribution-v2.json")
+        try:
+            stamp = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return {"available": False}
+        manifest = get_json(artifact(folder, "manifest.json"))
+        model = manifest.get("execution_model") or manifest.get("model") or {}
+        return training_distribution_document(path, stamp, (model.get("data") or {}).get("hash"))
 
     def status(self, run):
         folder = self.folder(run)
@@ -477,3 +517,21 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT step,value FROM series WHERE run=? AND key=? ORDER BY step DESC LIMIT 100",
                               (run, key)).fetchall()
+
+    def training_activity(self, run):
+        self.folder(run)
+        with self.connect() as db:
+            return db.execute("""
+                WITH latest AS (
+                    SELECT run, step, value FROM series WHERE run=? AND key='train/loss'
+                    ORDER BY step DESC LIMIT 5
+                )
+                SELECT latest.step, latest.value, rate.value, lr.value, origins.value
+                FROM latest
+                LEFT JOIN series rate ON rate.run=latest.run AND rate.step=latest.step
+                    AND rate.key='train/origins_per_second'
+                LEFT JOIN series lr ON lr.run=latest.run AND lr.step=latest.step AND lr.key='train/learning_rate'
+                LEFT JOIN series origins ON origins.run=latest.run AND origins.step=latest.step
+                    AND origins.key='train/origins'
+                ORDER BY latest.step DESC
+            """, (run,)).fetchall()

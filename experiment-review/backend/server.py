@@ -62,10 +62,14 @@ class Handler(SimpleHTTPRequestHandler):
                     data = self.store.points(run,args["key"][0])
                 elif route == "recent":
                     data = self.store.recent(run,args["key"][0])
+                elif route == "training-activity":
+                    data = self.store.training_activity(run)
                 elif route == "reports":
                     data = self.store.reports(run)
                 elif route == "report":
                     data = self.store.report(run,args["name"][0])
+                elif route == "training-distribution":
+                    data = self.store.training_distribution(run)
                 elif route in ("tickers","forecasts","ticker-page"):
                     filters = {key: args[key][0] for key in ("scope", "horizon") if key in args}
                     filters.update({key: int(args[key][0]) for key in ("step", "price", "move") if key in args})

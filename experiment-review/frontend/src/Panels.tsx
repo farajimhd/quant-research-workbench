@@ -1,6 +1,6 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { CurveChart } from "./Chart";
-import { integer, number, value, useLocal, useRead, movesV1, movesV2, pricesV2,
+import { edgeBps, integer, number, value, useLocal, useRead, movesV1, movesV2, pricesV2,
   type Run, type Report, type Evaluation, type Points, type Detail } from "./data";
 
 export type Bucket = { price: number; move: number };
@@ -10,6 +10,7 @@ const DOLLAR_BANDS = ["<−5","−5 to −1","−1 to −.25","−.25 to −.05"
 const DIRECTION_CLASSES = 3; // The forecast reducer compares down, flat, and up.
 const RAW_PRICE_MAE = /^raw_mae\/[^/]+\/(?:trade|bid|ask)_(?:open|high|low|close)$/;
 const FORECAST_FRAMES = ["1s", "10s", "1m", "1h", "daily"];
+const DIRECTION_CLASSES_KEYS = ["down","flat","up"];
 
 function scoreColor(score: number | undefined, reference: number) {
   if (score === undefined || Math.abs(score-reference) < 1e-9) return "";
@@ -51,6 +52,240 @@ function pairColor(count: number | undefined, range: ValueRange | undefined) {
     className:"review-pair-spectrum",
     style:{ "--review-pair-position":`${position}%` } as CSSProperties,
   };
+}
+
+type Census = { available: false } | {
+  available: true; origins: number; data_pass: number; counts: number[][][];
+  grouping: { slots: string[]; price_edges: number[]; move_edges_bps: number[]; anchor: string };
+};
+
+export function TargetDistribution({ base, reports }: { base: string; reports: Evaluation[] }) {
+  const [source, setSource] = useLocal("experiment-review:distribution-population","census");
+  const [wantedHorizon, setHorizon] = useLocal("experiment-review:distribution-horizon","1s/h01");
+  const [grouping, setGrouping] = useLocal("experiment-review:distribution-moves","absolute");
+  const [measure, setMeasure] = useLocal("experiment-review:distribution-measure","pairs");
+  const censusRead = useRead<Census>(base + "/training-distribution");
+  const census = censusRead.data?.available ? censusRead.data : undefined;
+  const evaluation = reports.find(report => report.scope === source);
+  // The report list already tracks the latest step. Fetch the full report
+  // only when the selected evaluation changes.
+  const evaluationRead = useRead<Report>(evaluation
+    ? base + "/report?name=" + encodeURIComponent(evaluation.id) + "&step=" + (evaluation.step ?? "") : null);
+  const report = evaluationRead.data;
+  const full = !evaluation;
+  const slots = full ? census?.grouping.slots ?? [] : Object.keys(report ?? {}).flatMap(key => {
+    const match = key.match(/^([^/]+\/h[0-9]+)\/trade\/fine_move_v2\/-1\/0\/count$/);
+    return match ? [match[1]] : [];
+  });
+  const horizon = slots.includes(wantedHorizon) ? wantedHorizon : slots[0] ?? "";
+  const edges = full ? census?.grouping.move_edges_bps ?? [] : edgeBps.slice(1);
+  const priceEdges = census?.grouping.price_edges ?? [];
+  const prices = full ? priceEdges.map((edge,i) => i ? `$${priceEdges[i-1]}–${edge}` : `<$${edge}`)
+    .concat(priceEdges.length ? `$${priceEdges.at(-1)}+` : []) : pricesV2;
+  const center = edges.length + 1;
+  const signed = [`<−${edges.at(-1)}`, ...edges.map((edge,i)=>`−${edge} to −${edges[i-1] ?? 0}`).reverse(),
+    "Exact flat", ...edges.map((edge,i)=>`+${edges[i-1] ?? 0} to +${edge}`), `>+${edges.at(-1)}`];
+  const groups: [string, number[]][] = [];
+  if (grouping === "signed") {
+    signed.forEach((label,index)=>groups.push([label,[index]]));
+  } else if (edges.length) {
+    const preferred = [5,25,50,100].filter(edge => edges.includes(edge));
+    const cutoffs = preferred.length ? preferred : [edges[0]];
+    cutoffs.forEach((edge,i) => groups.push([`${i ? ">" + cutoffs[i-1] : 0}–${edge}`, []]));
+    groups.push([`>${cutoffs.at(-1)}`, []]);
+    signed.forEach((_,index) => {
+      const distance = Math.abs(index-center);
+      const upper = distance ? edges[distance-1] ?? Infinity : 0;
+      const group = cutoffs.findIndex(edge => upper <= edge);
+      groups[group < 0 ? groups.length-1 : group][1].push(index);
+    });
+  }
+  const bands = full ? census?.counts[slots.indexOf(horizon)] : horizon ? prices.map((_,price) =>
+    signed.map((_,move) => value(report, `${horizon}/trade/fine_move_v2/${price}/${move}/count`) ?? 0)) : undefined;
+  const sum = (values: number[]) => values.reduce((total,count) => total+count,0);
+  const totals = bands?.map(sum) ?? [];
+  const counts = groups.map(([,indices]) => bands?.map(band => sum(indices.map(index => band[index]))) ?? []);
+  const range = valueRange(counts.flat().filter(count=>count>0));
+  const problem = full ? censusRead.error : evaluationRead.error;
+  return <>
+    <div className="review-panel-controls">
+      <label>Population <select value={full ? "census" : source} onChange={event=>setSource(event.target.value)}>
+        <option value="census">Full training census</option>
+        {["training","development","validation"].map(scope => {
+          const latest = reports.find(item=>item.scope===scope);
+          return <option key={scope} disabled={!latest} value={scope}>
+            {scope==="training" ? "Training sample" : scope==="development" ? "Development" : "Validation"}
+          </option>;
+        })}
+      </select></label>
+      <label>Distribution horizon <select value={horizon} disabled={!slots.length} onChange={event=>setHorizon(event.target.value)}>
+        {slots.map(slot=><option key={slot}>{slot}</option>)}
+      </select></label>
+      <label>Moves <select value={grouping} onChange={event=>setGrouping(event.target.value)}>
+        <option value="absolute">Absolute size</option><option value="signed">Signed bins</option>
+      </select></label>
+      <label>Display <select value={measure} onChange={event=>setMeasure(event.target.value)}>
+        <option value="pairs">Pairs</option><option value="share">% within price band</option>
+      </select></label>
+    </div>
+    {bands ? <>
+      <div className="review-evidence">
+        <span>{full ? "Eligible training origins" : "Evaluation origins"} <b>{integer(full ? census?.origins : value(report,"origins"))}</b></span>
+        <span>Valid pairs at {horizon} <b>{integer(sum(totals))}</b></span>
+        <span>{full ? "Counted once · pass " + integer(census?.data_pass) : "Step " + integer(value(report,"step"))}</span>
+      </div>
+      <div className="review-table-scroll" tabIndex={0} role="region" aria-label="Price and target move counts">
+        <table className="review-table review-distribution-table"><thead><tr>
+          <th scope="col">Starting price</th><th scope="col">Pairs</th>
+          {groups.map(([label])=><th scope="col" key={label}>{label}</th>)}
+        </tr></thead><tbody>{prices.map((price,i)=><tr key={price}>
+          <th scope="row">{price}</th><td>{integer(totals[i])}</td>
+          {groups.map(([label],j) => {
+            const count = counts[j][i];
+            const share = totals[i] ? 100*count/totals[i] : undefined;
+            return <td key={label} {...pairColor(count,range)} title={`${integer(count)} pairs · ${number(share,4)}% of band`}>
+              {measure==="pairs" ? integer(count) : share===undefined ? "—" : `${number(share,4)}%`}
+            </td>;
+          })}
+        </tr>)}</tbody></table>
+      </div>
+      <p className="review-muted">Moves in bps from the last valid trade close at the forecast origin.
+        {grouping==="absolute" ? " The first group includes exact flats." : " Exact flats have their own column."}
+        {" "}Colors show pair counts on a logarithmic scale.</p>
+    </> : <p className="review-empty" role="status">{problem ?? (full
+      ? censusRead.data ? "This run has no saved full training census." : "Reading the training census…"
+      : report ? "This evaluation has no signed-bps counts." : "Reading evaluation counts…")}</p>}
+  </>;
+}
+
+function maeSkill(error?: number, baseline?: number) {
+  return error!==undefined && baseline ? 100*(1-error/baseline) : undefined;
+}
+
+function percent(measure?: number) {
+  return measure===undefined ? "—" : `${number(measure)}%`;
+}
+
+function SignedMoveMetrics({ report, horizon, fine }: {report?: Report; horizon: string; fine: boolean}) {
+  const center = (movesV2.length-1)/2;
+  const cutoff = edgeBps.indexOf(50);
+  const bins = movesV2.map((label,index)=>({
+    label, count:value(report,`${horizon}/trade/fine_move_v2/-1/${index}/count`),
+    measure:(metric: string)=>value(report,`${horizon}/trade/fine_move_v2/-1/${index}/${metric}`),
+  }));
+  const total = bins.reduce((sum,bin)=>sum+(bin.count ?? 0),0);
+  const groups = fine ? bins.map(bin=>({label:bin.label, bins:[bin]})) : [
+    {label:"Down >50 bps",bins:bins.slice(0,center-cutoff)},
+    {label:"Down ≤50 bps",bins:bins.slice(center-cutoff,center)},
+    {label:"Exact flat",bins:bins.slice(center,center+1)},
+    {label:"Up ≤50 bps",bins:bins.slice(center+1,center+cutoff+1)},
+    {label:"Up >50 bps",bins:bins.slice(center+cutoff+1)},
+  ];
+  const pool = (group: typeof bins, key: string) => {
+    const measured = group.filter(bin=>bin.count);
+    if (!measured.length || measured.some(bin=>bin.measure(key)===undefined)) return undefined;
+    const count = measured.reduce((sum,bin)=>sum+bin.count!,0);
+    return measured.reduce((sum,bin)=>sum+bin.count!*bin.measure(key)!,0)/count;
+  };
+  return <>
+    <div className="review-table-scroll"><table className="review-table">
+      <caption>{fine ? "Fine signed trade moves" : "Trade move summary"} · {horizon}</caption>
+      <thead><tr>{["Actual move (bps)","Pairs","Share %","Dir %","MAE $","Baseline $","Skill %","Bias $",
+        ...(fine ? ["P90 ≥$"] : [])].map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
+      <tbody>{groups.map(group=>{
+        const pairs = group.bins.reduce((sum,bin)=>sum+(bin.count ?? 0),0);
+        const error = pool(group.bins,"close_mae"), baseline = pool(group.bins,"persistence_close_mae");
+        const skill = maeSkill(error,baseline);
+        const direction = pool(group.bins,"direction_accuracy_pct");
+        return <tr key={group.label}><th scope="row">{group.label}</th><td>{integer(pairs)}</td>
+          <td>{number(total ? pairs/total*100 : undefined,2)}</td>
+          <td className={scoreColor(direction,group.label==="Exact flat" ? 100/3 : 50)}>{number(direction,2)}</td>
+          <td {...errorColor(error,baseline)}>{number(error,4)}</td><td>{number(baseline,4)}</td>
+          <td className={scoreColor(skill,0)}>{number(skill,2)}</td><td>{number(pool(group.bins,"signed_error"),4)}</td>
+          {fine && <td>{number(group.bins[0].measure("p90_lower"),4)}</td>}
+        </tr>;
+      })}</tbody>
+    </table></div>
+    {fine && <div className="review-evidence">
+      <span>Exact flats <b>{integer(bins[center].measure("exact_flat_count"))}</b></span>
+      <span>Exact-flat hit <b>{percent(bins[center].measure("direction_accuracy_pct"))}</b></span>
+      <span>False near-flat <b>{percent(pool(bins.filter((_,i)=>Math.abs(i-center)>1),"predicted_near_flat_pct"))}</b></span>
+    </div>}
+    <p className="review-muted">Skill = 100 × (1 − model MAE ÷ last-close MAE). Bias is forecast close minus actual close.
+      {fine && " P90 is a lower bound from the error histogram. False near-flat measures forecasts within ±1 bp on actual moves outside that band."}</p>
+  </>;
+}
+
+function ForecastPerformance({report,horizons}: {report?: Report; horizons: string[]}) {
+  const columns = ["Horizon","Pairs","Trade MAE $","Last-close MAE $","Skill %","Origin dir %","Candle dir %",
+    "Path dir %","Bid MAE $","Bid dir %","Ask MAE $","Ask dir %","Volume MAE","Trade count MAE","Bid size MAE","Ask size MAE"];
+  const signedColumns = ["Horizon","Up hit %","Down hit %","Small dir %","Small skill %","Exact-flat MAE $",
+    ">50 bps dir %",">50 bps MAE $",">50 bps base $",">50 bps skill %"];
+  return <>
+    <div className="review-table-scroll" tabIndex={0} role="region" aria-label="Forecast performance by horizon">
+      <table className="review-table"><thead><tr>{columns.map(name=><th key={name} scope="col">{name}</th>)}</tr></thead>
+        <tbody>{horizons.map(horizon=>{
+          const metric = (key: string)=>value(report,`${horizon}/${key}`);
+          const direction = (streamMode: string)=>{
+            const score = metric(streamMode+"/balanced_accuracy_pct");
+            const counts = DIRECTION_CLASSES_KEYS.map(kind=>metric(streamMode+"/"+kind+"_count") ?? 0);
+            const classes = counts.filter(count=>count>0).length;
+            return <td className={scoreColor(score,counts[1] && classes ? 100/classes : 0)}>{number(score,2)}</td>;
+          };
+          const close = (stream: string)=>{
+            const mae = metric(stream+"/comparable_close_mae"), baseline = metric(stream+"/persistence_close_mae");
+            return <td {...errorColor(mae,baseline)}>{number(mae,4)}</td>;
+          };
+          const last = metric("trade/persistence_close_mae");
+          const skill = maeSkill(metric("trade/comparable_close_mae"),last);
+          const pairs = DIRECTION_CLASSES_KEYS.map(kind=>metric("trade/from_last/"+kind+"_count"));
+          return <tr key={horizon}><th scope="row">{horizon}</th>
+            <td>{integer(pairs.every(n=>n===undefined) ? undefined : pairs.reduce<number>((sum,n)=>sum+(n ?? 0),0))}</td>
+            {close("trade")}<td>{number(last,4)}</td><td className={scoreColor(skill,0)}>{number(skill,2)}</td>
+            {direction("trade/from_last")}{direction("trade/candle")}{direction("trade/path")}
+            {close("bid")}{direction("bid/from_last")}{close("ask")}{direction("ask/from_last")}
+            {["trade_size","trade_count","bid_size","ask_size"].map(key=><td key={key}>{number(metric(key+"/mae"),4)}</td>)}
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <p className="review-muted">Origin direction compares each close to the last observed close. Candle direction compares close to open.
+      Path direction compares consecutive closes from the origin onward. Direction scores average recall across the observed classes.</p>
+    <div className="review-table-scroll" tabIndex={0} role="region" aria-label="Forecast performance by move size">
+      <table className="review-table"><caption>Trade direction and error by move size</caption>
+        <thead><tr>{signedColumns.map(label=><th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{horizons.map(horizon=>{
+          const trade = `${horizon}/trade/`;
+          const average = (group: string, keys: string[], field: string, balanced = false)=>{
+            let sum = 0, weight = 0;
+            for (const key of keys) {
+              const prefix = trade+group+"/"+key+"/";
+              const n = value(report,prefix+"count"), metric = value(report,prefix+field);
+              if (!n) continue;
+              if (metric===undefined) return undefined;
+              sum += metric*(balanced ? 1 : n);
+              weight += balanced ? 1 : n;
+            }
+            return weight ? sum/weight : undefined;
+          };
+          const signed = (keys: string[], field: string, balanced = false)=>average("signed_move",keys,field,balanced);
+          const large = (field: string)=>average("abs_move_pct",["05_1","1_2","gt_2"],field);
+          const direction = "direction_accuracy_pct", mae = "close_mae", baseline = "persistence_close_mae";
+          const small = ["up_small","down_small"];
+          const largeSkill = maeSkill(large(mae),large(baseline)), smallSkill = maeSkill(signed(small,mae),signed(small,baseline));
+          const hit = (pct?: number)=><td className={scoreColor(pct,50)}>{number(pct,2)}</td>;
+          return <tr key={horizon}><th scope="row">{horizon}</th>
+            {hit(signed(["up_small","up_large"],direction))}{hit(signed(["down_small","down_large"],direction))}
+            {hit(signed(small,direction,true))}<td className={scoreColor(smallSkill,0)}>{number(smallSkill,2)}</td>
+            <td>{number(signed(["flat"],mae),4)}</td>
+            {hit(large(direction))}<td {...errorColor(large(mae),large(baseline))}>{number(large(mae),4)}</td>
+            <td>{number(large(baseline),4)}</td><td className={scoreColor(largeSkill,0)}>{number(largeSkill,2)}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <p className="review-muted">Small direction averages up and down recall for non-flat moves up to 50 bps.</p>
+  </>;
 }
 
 export function Curves({ base, theme, select }: { base: string; theme: string; select?: (step: number) => void }) {
@@ -143,6 +378,8 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
   const pairRange = visibleView==="heatmap" && metric==="count"
     ? valueRange(cellPrefixes.map(prefix=>value(report,prefix+"count")).filter(count=>count!==undefined && count>0))
     : undefined;
+  const pricePairs = visibleView==="prices"
+    ? cellPrefixes.reduce((sum,prefix)=>sum+(value(report,prefix+"count") ?? 0),0) : 0;
   const lacksBaseline = (field: string, reference: string) => cellPrefixes.some(prefix=>
     value(report,prefix+field)!==undefined && value(report,prefix+reference)===undefined);
   const directionThreshold = 100/DIRECTION_CLASSES;
@@ -172,11 +409,17 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
       </select></label>}
       {v2 && <label>View <select aria-label="View" value={view} onChange={e=>setView(e.target.value)}>
         <option value="heatmap">Price × bps</option><option value="dollars">Dollar moves</option>
-        <option value="prices">Price summary</option><option value="diagnostics">Timeframe diagnostics</option></select></label>}
+        <option value="prices">Price summary</option><option value="performance">Forecast performance</option>
+        <option value="moves">Signed move summary</option><option value="fine">Fine signed moves</option>
+        <option value="diagnostics">Timeframe diagnostics</option></select></label>}
     </div>
     <div className="review-evidence">
       <span>Step <b>{integer(selected?.step)}</b></span><span>{barReport?"Bars":"Origins"} <b>{integer(selected?.origins)}</b></span>
       {barReport ? <span>Metrics <b>{integer(shownScalars.length)} of {integer(scalarRows.length)}</b></span> : <>
+        <span>Sessions <b>{integer(selected?.sessions)}</b></span>
+        <span>Loss <b>{number(selected?.loss,4)}</b></span>
+        <span>Eval speed <b>{number(value(report,"origins_per_second"),0)}</b> origins/s</span>
+        <span>Nonfinite <b>{integer(value(report,"nonfinite"))}</b></span>
         <span>Model MAE <b {...errorColor(mae,baseline)}>{mae===undefined ? "—" : `$${number(mae,4)}`}</b></span>
         <span>Last-close MAE <b>{baseline===undefined ? "—" : `$${number(baseline,4)}`}</b></span>
       </>}
@@ -201,7 +444,10 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
         </>}
         {metric==="skill" && visibleView==="heatmap" && <span>Skill · <strong>0%</strong> ties last close</span>}
       </div>}
-    {visibleView==="diagnostics" ? <ForecastDiagnostics report={report} horizon={horizon}/> : !horizons.length ? (report ? <>
+    {visibleView==="diagnostics" ? <ForecastDiagnostics report={report} horizon={horizon}/>
+    : visibleView==="performance" ? <ForecastPerformance report={report} horizons={horizons}/>
+    : visibleView==="moves" || visibleView==="fine" ? <SignedMoveMetrics report={report} horizon={horizon} fine={visibleView==="fine"}/>
+    : !horizons.length ? (report ? <>
       {(rawPriceRange || scalarRows.some(([key])=>key.endsWith("/moving_direction_pct"))) &&
         <div className="review-breakdown-key">
           {scalarRows.some(([key])=>key.endsWith("/moving_direction_pct")) && <span>Moving direction · <strong>50%</strong> reference</span>}
@@ -215,25 +461,32 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
       </>
       : <p className="review-empty">No saved evaluation is available for this run.</p>)
     : visibleView==="dollars" ? <div className="review-table-scroll"><table className="review-table"><thead><tr>
-      <th>Actual move ($)</th><th>Pairs</th><th>Direction %</th><th>MAE $</th><th>Baseline $</th></tr></thead>
+      <th>Actual move ($)</th><th>Pairs</th><th>Direction %</th><th>MAE $</th><th>Baseline $</th><th>Skill %</th></tr></thead>
       <tbody>{DOLLAR_BANDS.map((label,i) => {
         const prefix=cellPrefixes[i];
         const direction = value(report,prefix+"direction_accuracy_pct");
         const error = value(report,prefix+"close_mae"), ref = value(report,prefix+"persistence_close_mae");
+        const skill = maeSkill(error,ref);
         return <tr key={label}><th>{label}</th><td>{integer(value(report,prefix+"count"))}</td>
           <td className={scoreColor(direction,directionThreshold)}>{number(direction,1)}</td>
-          <td {...errorColor(error,ref,range)}>{number(error,4)}</td><td>{number(ref,4)}</td></tr>;
+          <td {...errorColor(error,ref,range)}>{number(error,4)}</td><td>{number(ref,4)}</td>
+          <td className={scoreColor(skill,0)}>{number(skill,2)}</td></tr>;
       })}</tbody></table></div>
     : visibleView==="prices" ? <div className="review-table-scroll"><table className="review-table"><thead><tr>
-      <th>Starting price</th><th>Pairs</th><th>MAE $</th><th>Base $</th><th>MAE bps</th><th>Base bps</th><th>Dollar error %</th>
+      <th>Starting price</th><th>Pairs</th><th>Pair share %</th><th>MAE $</th><th>Base $</th>
+      <th>MAE bps</th><th>Base bps</th><th>Skill %</th><th>Dollar error %</th>
     </tr></thead><tbody>{prices.map((price,i)=>{
       const prefix=cellPrefixes[i];
       const error=value(report,prefix+"close_mae"), ref=value(report,prefix+"persistence_close_mae");
       const bps=value(report,prefix+"mae_bps"), bpsRef=value(report,prefix+"baseline_bps");
       const share=value(report,prefix+"error_share_pct");
-      return <tr key={price}><th>{price}</th><td>{integer(value(report,prefix+"count"))}</td>
+      const pairs=value(report,prefix+"count");
+      const skill=maeSkill(error,ref);
+      return <tr key={price}><th>{price}</th><td>{integer(pairs)}</td>
+        <td>{number(pairs!==undefined && pricePairs ? 100*pairs/pricePairs : undefined,2)}</td>
         <td {...errorColor(error,ref,range)}>{number(error,4)}</td><td>{number(ref,4)}</td>
         <td {...errorColor(bps,bpsRef,bpsRange)}>{number(bps,4)}</td><td>{number(bpsRef,4)}</td>
+        <td className={scoreColor(skill,0)}>{number(skill,2)}</td>
         <td className={share===undefined ? undefined : "review-error-share"}
           style={{"--review-error-position":`${share ?? 0}%`} as CSSProperties}
           title="Share of total absolute dollar error">{number(share,1)}</td></tr>;
@@ -332,6 +585,8 @@ export function Comparison({ run, runs, theme }: { run: Run; runs: Run[]; theme:
 export function RunLogs({ run }: { run: Run }) {
   const base="/api/runs/"+run.id;
   const keys=useRead<string[]>(base+"/metrics",6000).data ?? [];
+  const activity=useRead<[number, number, number | null, number | null, number | null][]>(
+    run.family==="BarGPT" && run.progress_unit==="origins" ? base+"/training-activity" : null, 4000).data;
   const [selected,setSelected]=useLocal("experiment-review:log-field","");
   const key=keys.includes(selected)?selected:keys.includes("train/loss")?"train/loss":keys[0];
   const rows=useRead<Points>(key ? base+"/recent?key="+encodeURIComponent(key) : null,4000).data ?? [];
@@ -341,7 +596,14 @@ export function RunLogs({ run }: { run: Run }) {
     <dt>Journal indexed</dt><dd>{number(percent,1)}% · {number(run.indexed/1e6,1)} MB</dd>
     <dt>Malformed records</dt><dd>{integer(run.rejected)}</dd><dt>Code revision</dt><dd className="review-mono">{run.revision ?? "—"}</dd>
     <dt>Dataset SHA-256</dt><dd className="review-mono">{run.dataset ?? "—"}</dd>
-  </dl><div className="review-panel-controls review-log-controls"><label>Journal field <select aria-label="Journal field" value={key ?? ""}
+  </dl>{!!activity?.length && <div className="review-table-scroll"><table className="review-table">
+    <caption>Recent optimizer updates</caption><thead><tr>
+      {["Step","Loss","Origins/s","Learning rate","Origins processed"].map(label=><th scope="col" key={label}>{label}</th>)}
+    </tr></thead><tbody>{activity.map(([step,loss,rate,lr,origins])=><tr key={step}>
+      <th scope="row">{integer(step)}</th><td>{number(loss,4)}</td><td>{number(rate,0)}</td>
+      <td>{lr==null ? "—" : lr.toExponential(2)}</td><td>{integer(origins)}</td>
+    </tr>)}</tbody>
+  </table></div>}<div className="review-panel-controls review-log-controls"><label>Journal field <select aria-label="Journal field" value={key ?? ""}
     onChange={e=>setSelected(e.target.value)}>{keys.map(k=><option key={k}>{k}</option>)}</select></label>
     <span className="review-muted">Latest 100 indexed points</span>
   </div><div className="review-table-scroll"><table className="review-table"><thead><tr><th>Step</th><th>Value</th></tr></thead>

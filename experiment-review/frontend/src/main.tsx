@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Activity, BarChart3, ChartNoAxesCombined, FlaskConical, FolderOpen, Layers3, List, Maximize2, Minimize2, RotateCcw, Search } from "lucide-react";
 import { WorkspaceWindow, type WorkspaceWindowLayout } from "../shared/components/WorkspaceCanvas";
 import { APP_THEMES, applyThemeDefinition, type AppThemeId } from "../shared/theme";
-import { Breakdown, Comparison, Curves, Evidence, RunLogs, type Bucket } from "./Panels";
+import { Breakdown, Comparison, Curves, Evidence, RunLogs, TargetDistribution, type Bucket } from "./Panels";
 import { PanelPicker, RunPicker, RunProgress } from "./RunControls";
 import { OriginChart, TickerExplorer, type TickerSelection } from "./TickerExplorer";
 import { integer, number, useLocal, useRead, type Evaluation, type Report, type Run } from "./data";
@@ -16,6 +16,7 @@ const CATALOG = {
   runs: { title: "Runs", icon: FolderOpen, group: "Monitor", hint: "Open a recent experiment from the canvas." },
   curves: { title: "Learning curves", icon: ChartNoAxesCombined, group: "Monitor", hint: "Plot loss, learning rate, and other metrics over optimizer steps." },
   breakdown: { title: "Evaluation breakdown", icon: Layers3, group: "Analyze forecasts", hint: "Inspect MAE, direction, and baseline skill by price and signed move." },
+  distribution: { title: "Target distribution", icon: BarChart3, group: "Analyze forecasts", hint: "Compare the full training census, training sample, and held-out moves by price and horizon." },
   tickers: { title: "Ticker explorer", icon: Search, group: "Analyze forecasts", hint: "Rank symbols by forecast error using saved ticker metrics." },
   forecasts: { title: "Forecast inspector", icon: BarChart3, group: "Analyze forecasts", hint: "Inspect saved predictions, actual closes, and elapsed time." },
   "origin-chart": { title: "Forecast chart", icon: ChartNoAxesCombined, group: "Analyze forecasts", hint: "Open historical candles and forecast paths for a sampled origin." },
@@ -91,7 +92,7 @@ function App() {
     if (id==="curves") return base;
     const preceding = opened.filter(k=>!defaults.includes(k)).slice(0,opened.filter(k=>!defaults.includes(k)).indexOf(id));
     return { ...base,x:0,y:1000+preceding.reduce((height,k)=>height+(k==="origin-chart" ? 735 : k==="tickers" ? 535 : 445),0),
-      w:id==="origin-chart" || id==="tickers" ? width : Math.min(width,1000),
+      w:id==="origin-chart" || id==="tickers" || id==="distribution" ? width : Math.min(width,1000),
       h:id==="origin-chart" ? 720 : id==="tickers" ? 520 : 430 };
   };
   const update=(id: Id,patch: Partial<WorkspaceWindowLayout>)=>setLayouts(v=>({...v,[id]:{ ...(v[id] ?? layout(id)),...patch }}));
@@ -123,6 +124,7 @@ function App() {
     </div>;
     if (!run) return <p className="review-empty">Select an indexed run.</p>;
     if (id==="curves") return <Curves key={run.id} base={base} theme={theme} select={selectStep} />;
+    if (id==="distribution") return <TargetDistribution key={run.id} base={base} reports={reports} />;
     if (id==="breakdown") return <>
       {evalResponse.error && <p role="status" className="review-muted">{evalResponse.error}</p>}
       <Breakdown report={selectedReport} selected={selected} reports={reports} reportId={selected?.id ?? ""}

@@ -48,6 +48,13 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
 .review-table tr > :first-child { text-align:left; }
 .review-table thead th { background:var(--card-muted); color:var(--foreground); }
 .review-table tbody th { font-weight:500; }
+.review-distribution-table tr > :first-child {
+  position:sticky;
+  left:0;
+  background:var(--card);
+  border-right:1px solid var(--border);
+}
+.review-distribution-table thead tr > :first-child { background:var(--card-muted); }
 .review-ticker-explorer { display:flex; flex-direction:column; gap:10px; height:100%; min-height:0; }
 .review-ticker-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
 .review-ticker-toolbar label, .review-pager > div { display:inline-flex; align-items:center; gap:6px; }
