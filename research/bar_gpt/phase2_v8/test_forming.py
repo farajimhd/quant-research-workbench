@@ -4,7 +4,7 @@ import torch
 from ..v5.phase2_ar_shards.contract import BAR
 from ..v5.shards.sql import clock
 from .data import SECOND, align_children, physical_plan, prefixes
-from .objectives import rollup
+from .objectives import Consistency, rollup
 
 
 def pool(closes):
@@ -67,3 +67,22 @@ def test_rollup_preserves_snapshot_semantics_and_trains_both_extrema():
     torch.testing.assert_close(values, torch.tensor([[10., 13., 8., 12., 12., 3., 11., 14., 12., 15.]]))
     values.sum().backward()
     assert children.grad[0, 1, 1] == children.grad[0, 1, 2] == 1
+
+
+def test_packed_consistency_updates_both_joined_heads_and_masks_unaligned_rows():
+    outputs = torch.full((2, 23, 18), 3.).requires_grad_()
+    target = outputs.detach().clone()
+    valid = torch.ones_like(outputs, dtype=torch.bool)
+    latest = torch.full((2, 3), 20.)
+    prefix = torch.zeros(2, 4, 10)
+    prefix_valid = torch.zeros_like(prefix, dtype=torch.bool)
+    aligned = torch.zeros(2, 4, 2, 10, dtype=torch.bool)
+    aligned[0, 0, 1] = True
+    with torch.no_grad():
+        outputs[0, 19, 3] += .02
+    loss, results = Consistency(outputs.device)(outputs, target, valid, latest, prefix,
+                                                  prefix_valid, aligned, diagnostics=True)
+    assert results[1, 0] == 10 and results[1, 2] == 1 and results[:, 0].sum() == 10
+    loss.backward()
+    assert outputs.grad[0, 9, 3] != 0 and outputs.grad[0, 19, 3] != 0
+    assert outputs.grad[1].count_nonzero() == 0

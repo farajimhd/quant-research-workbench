@@ -57,53 +57,67 @@ def rollup(child, valid, selected, prefix, prefix_valid):
     index = torch.arange(n, device=child.device)
     first = torch.where(selected, index, n).amin(-1).clamp_max(n-1)
     last = torch.where(selected, index, -1).amax(-1).clamp_min(0)
-    row = torch.arange(len(child), device=child.device)
-    a, z = child[row, first], child[row, last]
-    child_ok = (valid | ~selected[..., None]).all(1)
+    def pick(values, indices):
+        gather = indices[..., None, None].expand(*indices.shape, 1, values.shape[-1])
+        return values.gather(-2, gather).squeeze(-2)
+    a, z = pick(child, first), pick(child, last)
+    child_ok = (valid | ~selected[..., None]).all(-2)
     high = torch.where(selected, child[..., 1], -torch.inf).amax(-1)
     low = torch.where(selected, child[..., 2], torch.inf).amin(-1)
-    high = torch.where(prefix_valid[:, 1], torch.maximum(high, prefix[:, 1]), high)
-    low = torch.where(prefix_valid[:, 2], torch.minimum(low, prefix[:, 2]), low)
-    totals = torch.where(selected[..., None], child[..., 4:6], 0).sum(1)
-    totals = totals + torch.where(prefix_valid[:, 4:6], prefix[:, 4:6], 0)
-    values = torch.cat((torch.where(prefix_valid[:, 0], prefix[:, 0], a[:, 0])[:, None],
-                        high[:, None], low[:, None], z[:, 3:4], totals, z[:, 6:]), -1)
-    keep = torch.cat((child_ok[:, :6], valid[row, last, 6:]), -1) & selected.any(1, keepdim=True)
+    high = torch.where(prefix_valid[..., 1], torch.maximum(high, prefix[..., 1]), high)
+    low = torch.where(prefix_valid[..., 2], torch.minimum(low, prefix[..., 2]), low)
+    totals = torch.where(selected[..., None], child[..., 4:6], 0).sum(-2)
+    totals = totals + torch.where(prefix_valid[..., 4:6], prefix[..., 4:6], 0)
+    values = torch.cat((torch.where(prefix_valid[..., 0], prefix[..., 0], a[..., 0])[..., None],
+                        high[..., None], low[..., None], z[..., 3:4], totals, z[..., 6:]), -1)
+    keep = torch.cat((child_ok[..., :6], pick(valid, last)[..., 6:]), -1) & selected.any(-1, keepdim=True)
     return torch.where(keep, values, 0), keep
 
 
-def consistency(outputs, targets, valid, latest, prefix, prefix_valid, layouts, *, diagnostics=False):
-    pred, actual = native_fields(outputs), native_fields(targets)
-    valid = torch.stack([valid[..., field] for field in FIELDS], -1)
-    refs = torch.stack([latest[:, i] for i in (0, 0, 0, 0, 1, 2)], -1)
-    result = []
-    for frame, slots in enumerate(CHILD_SLOTS):
-        child = torch.stack([pred[:, slot] for slot in slots], 1)
-        available = torch.stack([valid[:, slot] for slot in slots], 1)
-        for kind, slot in enumerate((STARTS[frame+1], SLOTS+frame)):
-            mask = layouts[:, frame, kind, :len(slots)]
-            context = prefix[:, frame]
-            context_valid = prefix_valid[:, frame] if kind else torch.zeros_like(prefix_valid[:, frame])
-            rolled, composed = rollup(child, available, mask, context, context_valid)
-            keep = composed & valid[:, slot]
+class Consistency:
+    """Batch adjacent frames in two groups to limit padding and GPU launches."""
+
+    def __init__(self, device):
+        self.groups = []
+        for first, stop in ((0, 2), (2, 4)):
+            frames = range(first, stop)
+            width = max(len(CHILD_SLOTS[f]) for f in frames)
+            children = torch.tensor([CHILD_SLOTS[f] + (0,) * (width-len(CHILD_SLOTS[f]))
+                                     for f in frames], device=device)
+            direct = torch.tensor([(STARTS[f+1], SLOTS+f) for f in frames], device=device)
+            self.groups.append((slice(first, stop), width, children, direct))
+        self.fields = torch.tensor(FIELDS, device=device)
+        self.price = torch.tensor((True, True, True, True, False, False, True, False, True, False), device=device)
+        self.reference_fields = torch.tensor((0, 0, 0, 0, 0, 0, 1, 0, 2, 0), device=device)
+
+    def __call__(self, outputs, targets, valid, latest, prefix, prefix_valid, layouts, *, diagnostics=False):
+        pred, actual = native_fields(outputs), native_fields(targets)
+        valid = valid.index_select(-1, self.fields)
+        price_factor = (1000 / latest.index_select(-1, self.reference_fields).clamp_min(1e-12))[:, None, None]
+        results = []
+        for frames, width, children, direct in self.groups:
+            child = pred[:, children, :].unsqueeze(2).expand(-1, -1, 2, -1, -1)
+            available = valid[:, children, :].unsqueeze(2).expand_as(child)
+            context = prefix[:, frames, None].expand(-1, -1, 2, -1)
+            observed = prefix_valid[:, frames]
+            context_valid = torch.stack((torch.zeros_like(observed), observed), 2)
+            rolled, composed = rollup(child, available, layouts[:, frames, :, :width], context, context_valid)
+            direct_price = pred[:, direct, :]
+            keep = composed & valid[:, direct, :]
 
             def disagreement(reference):
-                # Zero invalid residuals before using robust logarithmic activity
-                # compression. Signed asinh preserves invalid negative forecasts.
                 residual = torch.where(keep, rolled-reference, 0)
-                price = torch.cat((residual[:, :4], residual[:, 6:7], residual[:, 8:9]), -1)
-                quantity = torch.cat((residual[:, 4:6], residual[:, 7:8], residual[:, 9:10]), -1)
-                normalizer = torch.cat((reference[:, 4:6], reference[:, 7:8], reference[:, 9:10]), -1)
-                return (robust(1000 * price / refs.clamp_min(1e-12)).sum()
-                        + robust((quantity / (1+normalizer.detach().abs())).asinh()).sum())
+                delta = torch.where(self.price, residual * price_factor,
+                                    (residual / (1+reference.detach().abs())).asinh())
+                return robust(delta).sum((0, -1))
 
-            count = keep.sum()
-            row = [count, (disagreement(pred[:, slot]) + disagreement(actual[:, slot])) / 2]
+            part = [keep.sum((0, -1)), (disagreement(direct_price) + disagreement(actual[:, direct, :])) / 2]
             if diagnostics:
-                checked = keep[:, :4]
-                row += [checked[:, 3].sum(), torch.where(checked, (rolled[:, :4]-pred[:, slot, :4]).abs(), 0).sum()]
-            result.append(torch.stack(row))
-    totals = torch.stack(result)
-    count = totals[:, 0]
-    loss = (totals[:, 1] / count.clamp_min(1)).sum() / (count > 0).sum().clamp_min(1)
-    return loss, totals
+                checked = keep[..., :4].all(-1)
+                error = (rolled[..., :4]-direct_price[..., :4]).abs().sum(-1)
+                part += [checked.sum(0), torch.where(checked, error, 0).sum(0)]
+            results.append(torch.stack(part, -1).flatten(0, 1))
+        totals = torch.cat(results)
+        count = totals[:, 0]
+        loss = (totals[:, 1] / count.clamp_min(1)).sum() / (count > 0).sum().clamp_min(1)
+        return loss, totals

@@ -9,7 +9,7 @@ from ..phase2_v6.close_trials import QuoteForecast
 from ..phase2_v6.model import CachedEvaluation, CachedGradients
 from ..phase2_v6.relative_targets import RelativeReadout
 from .data import STARTS
-from .objectives import consistency, forming_loss
+from .objectives import Consistency, forming_loss
 
 
 class ForecastHead(nn.Module):
@@ -60,6 +60,7 @@ class FormingOutput:
         super().__init__(model, teacher, args)
         self.future = RelativeReadout(teacher, args.relative_modes)
         self.forming = RelativeReadout(teacher, args.relative_modes, (1, 1, 1, 1))
+        self.consistency = Consistency(teacher.mean.device)
 
     def forecast(self, inputs, anchors):
         output = predict(self.model, self.teacher, inputs, self.args, coordinate_only=True)
@@ -86,10 +87,10 @@ class FormingOutput:
         latest_log = torch.stack((base[:, 0, 3], base[:, 0, 9], base[:, 0, 15]), -1)
         form_loss = self.args.forming_weight * forming_loss(
             forming, labels, labels_ok, latest_log[:, None], self.args.loss_weights)
-        cross, totals = consistency(torch.cat((future["logs"], forming["logs"]), 1),
-                                    torch.cat((logs, labels), 1), torch.cat((valid, labels_ok), 1),
-                                    torch.where(latest_ok, latest_log, 0).exp(), prefix, prefix_ok,
-                                    matches, diagnostics=diagnostic)
+        cross, totals = self.consistency(torch.cat((future["logs"], forming["logs"]), 1),
+                                         torch.cat((logs, labels), 1), torch.cat((valid, labels_ok), 1),
+                                         torch.where(latest_ok, latest_log, 0).exp(), prefix, prefix_ok,
+                                         matches, diagnostics=diagnostic)
         cross = self.args.consistency_weight * cross
         return base_loss + form_loss + cross, detail, form_loss, cross, totals
 
@@ -165,7 +166,7 @@ class FormingEvaluation(FormingOutput, CachedEvaluation):
         for i, (pairs, _, closes, err) in enumerate(self.alignment.tolist()):
             prefix = f"cross_timeframe/{NAMES[i//2]}_to_{NAMES[i//2+1]}/{'forming' if i%2 else 'next'}/"
             report[prefix+"field_pairs"] = int(pairs)
-            report[prefix+"trade_close_pairs"] = int(closes)
+            report[prefix+"complete_trade_ohlc_pairs"] = int(closes)
             if closes:
                 report[prefix+"trade_ohlc_disagreement_dollars"] = err/(4*closes)
         return report
