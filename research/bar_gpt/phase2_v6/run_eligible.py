@@ -43,6 +43,9 @@ def laptop_preflight(args):
                                 "notepad.exe", "xboxidp.exe"),
                  desktop_paths=(r"c:\windows\system32\applicationframehost.exe",
                                 r"c:\windows\immersivecontrolpanel\systemsettings.exe",
+                                # WDDM lists these verified laptop desktop apps as compute-capable.
+                                r"c:\program files\windowsapps\b9eced6f.armourycrate_6.7.6.0_x64__qmba6cd70vzyy\armourycrate.exe",
+                                r"c:\ntws\ntws.exe",
                                 str(Path(os.environ["LOCALAPPDATA"])/"Programs/Microsoft VS Code/Code.exe").lower()))
 
 
