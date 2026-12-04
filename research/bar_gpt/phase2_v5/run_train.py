@@ -267,7 +267,8 @@ class ForecastEvaluation(GraphInputs):
         return (*losses, detail) if getattr(self.args, "forecast_evidence", False) else losses
 
     def bucket(self, n):
-        return min(self.args.batch_size, ((n + 2047) // 2048) * 2048) if n >= 512 else n
+        maximum = getattr(self.args,"validation_batch_size",self.args.batch_size)
+        return min(maximum, ((n + 2047) // 2048) * 2048) if n >= 512 else n
 
     def __call__(self, inputs, logs, valid, evidence, anchors):
         n = len(inputs)
