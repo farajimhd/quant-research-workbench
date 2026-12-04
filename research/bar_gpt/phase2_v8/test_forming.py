@@ -26,8 +26,8 @@ def test_forming_inputs_do_not_depend_on_future_values_or_label_availability():
     targets[1][0] += 1
     baseline = physical_plan(pools, targets, origins)
     assert baseline[0][:, 0].tolist() == [0, -1, 5]
-    assert baseline[-1][0, 0, 1].sum() == 7
-    assert baseline[-1][0, 1, 1].sum() == 6
+    assert baseline[-1][0, 0, 1, 0].sum() == 7
+    assert baseline[-1][0, 1, 1, 0].sum() == 6
     changed = [x.copy() for x in pools]
     # Change 1s observations after the first as-of, and remove every available
     # coarse target at that origin. Its model inputs must be bit-identical.
@@ -76,13 +76,30 @@ def test_packed_consistency_updates_both_joined_heads_and_masks_unaligned_rows()
     latest = torch.full((2, 3), 20.)
     prefix = torch.zeros(2, 4, 10)
     prefix_valid = torch.zeros_like(prefix, dtype=torch.bool)
-    aligned = torch.zeros(2, 4, 2, 10, dtype=torch.bool)
-    aligned[0, 0, 1] = True
+    aligned = torch.zeros(2, 4, 2, 2, 10, dtype=torch.bool)
+    aligned[0, 0, 1, 0] = True
+    extrema = torch.zeros(2, 4, 2)
+    observed = torch.zeros_like(extrema, dtype=torch.bool)
     with torch.no_grad():
         outputs[0, 19, 3] += .02
     loss, results = Consistency(outputs.device)(outputs, target, valid, latest, prefix,
-                                                  prefix_valid, aligned, diagnostics=True)
-    assert results[1, 0] == 10 and results[1, 2] == 1 and results[:, 0].sum() == 10
+                                                  prefix_valid, aligned, extrema, observed, diagnostics=True)
+    assert results[1, 0] == 10 and results[1, 4] == 1 and results[:, 0].sum() == 10
     loss.backward()
     assert outputs.grad[0, 9, 3] != 0 and outputs.grad[0, 19, 3] != 0
     assert outputs.grad[1].count_nonzero() == 0
+
+
+def test_observed_daily_extrema_impose_gradient_without_exact_coverage():
+    output = torch.full((1, 23, 18), 3.).requires_grad_()
+    prefixes = torch.zeros(1, 4, 10)
+    extrema = torch.zeros(1, 4, 2)
+    extrema[0, 3] = torch.tensor([22., 18.])
+    loss, report = Consistency(output.device)(
+        output, output.detach(), torch.ones_like(output, dtype=torch.bool),
+        torch.full((1, 3), 20.), prefixes, prefixes.bool(),
+        torch.zeros(1, 4, 2, 2, 10, dtype=torch.bool), extrema, extrema.bool(), diagnostics=True)
+    assert report[:, 0].sum() == 0 and report[7, 2] == 2
+    loss.backward()
+    assert output.grad[0, 22, 1] < 0 and output.grad[0, 22, 2] > 0
+    assert output.grad[..., 3].count_nonzero() == 0

@@ -17,6 +17,9 @@ coverage of the rest of the interval. Trade OHLC and trade volume/count use
 their corresponding reducers. Bid and ask close and size use the terminal
 snapshot. Quote extrema are omitted because carried quote projections and
 sparse publication can change the result of a simple rollup.
+Where coverage is partial, causal observations and fully contained forecasts
+impose one-sided bounds on trade high and low. Those bounds also apply to
+hourly and daily candles whose full intervals exceed the finer forecast span.
 
 Held-out reports add forming close MAE, persistence MAE and 1 bp down/up
 recall for all three streams in five time-remaining bands. Consistency

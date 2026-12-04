@@ -102,6 +102,12 @@ def align_children(child_starts, child_ends, start, end, cut, prefix_ok):
     return selected & exact[:, None]
 
 
+def contained_children(child_starts, child_ends, start, end):
+    """Find complete lower candles inside the larger interval."""
+    return ((child_starts >= start[:, None]) & (child_ends <= end[:, None])
+            & (child_ends > child_starts))
+
+
 def physical_plan(pools, targets, origins):
     day = datetime.fromtimestamp(int(origins[0]) / SECOND, timezone.utc).astimezone(NY).date().isoformat()
     start, end, active = forming_clocks(origins, day)
@@ -123,7 +129,7 @@ def physical_plan(pools, targets, origins):
     cut = np.stack([origins // width * width for width in DURATIONS[:-1]], axis=1)
     cut = np.maximum(cut, start)
     before, before_valid, prefix_ok = prefixes(one["end_us"], one["values"], one["valid"], start, cut)
-    layouts = np.zeros((len(origins), 4, 2, max(map(len, CHILD_SLOTS))), np.bool_)
+    layouts = np.zeros((len(origins), 4, 2, 2, max(map(len, CHILD_SLOTS))), np.bool_)
     for f in range(4):
         e = next_end[f]
         s = np.where(e > 0, e - DURATIONS[f], 0)
@@ -133,10 +139,12 @@ def physical_plan(pools, targets, origins):
         width = len(CHILD_SLOTS[f])
         next_close = next_end[f+1][:, 0]
         next_start = np.where(next_close > 0, next_close - DURATIONS[f+1], 0)
-        layouts[:, f, 0, :width] = align_children(
+        layouts[:, f, 0, 0, :width] = align_children(
             s, e, next_start, next_close, next_start, next_close > 0)
-        layouts[:, f, 1, :width] = align_children(
+        layouts[:, f, 1, 0, :width] = align_children(
             s, e, start[:, f], end[:, f], cut[:, f], active[:, f] & prefix_ok[:, f])
+        layouts[:, f, 0, 1, :width] = contained_children(s, e, next_start, next_close)
+        layouts[:, f, 1, 1, :width] = contained_children(s, e, start[:, f], end[:, f]) & active[:, f, None]
     return np.stack(labels, axis=1), elapsed, partial, partial_valid, before[..., FIELDS], before_valid[..., FIELDS], layouts
 
 
@@ -175,15 +183,17 @@ class FormingSession(BarSession):
         self.latest_ok = latest_valid[:, [3, 9, 15]]
         _, _, self.quote = quote_context(latest_bar, latest_valid)
         base = torch.where(self.latest_ok, self.latest, 1).clamp_min(1e-12).log()
-        self.partial_logs = log_grid(partial, observed)
-        price = self.partial_logs.reshape(-1, 4, 3, 6)
+        self.observed_extrema = partial[..., 1:3].contiguous()
+        self.observed_extrema_valid = observed[..., 1:3].contiguous()
+        price = log_grid(partial, observed).reshape(-1, 4, 3, 6)
         safe = observed.reshape_as(price)
         price_fields = (100 * (price[..., :4] - base[:, None, :, None])).asinh()
         fields = torch.cat((torch.where(safe[..., :4] & self.latest_ok[:, None, :, None], price_fields, 0),
                             torch.where(safe[..., 4:], .1 * price[..., 4:], 0)), dim=-1)
         self.partial_features = torch.cat((fields.flatten(2), observed.float(), elapsed[..., None]), dim=-1)
         self.extra_stream_tensors = (self.labels, self.prefix, self.prefix_valid, self.matches, self.quote,
-                                     self.latest, self.latest_ok, self.partial_features)
+                                     self.latest, self.latest_ok, self.partial_features,
+                                     self.observed_extrema, self.observed_extrema_valid)
 
     def batch(self, indices, *, metrics=False, window_buffer=None):
         bank, logs, valid, _ = super().batch(indices, metrics=False, window_buffer=window_buffer)
@@ -212,6 +222,7 @@ class FormingSession(BarSession):
         # Causal features above have no dependency on this supervision bundle.
         return (anchors, anchor_valid, torch.stack(forming_logs, 1), torch.stack(forming_valid, 1),
                 self.prefix[indices], self.prefix_valid[indices], self.matches[indices],
+                self.observed_extrema[indices], self.observed_extrema_valid[indices],
                 self.partial_features[indices, :, -1])
 
     def consistency_mask(self, indices):

@@ -90,7 +90,8 @@ class Consistency:
         self.price = torch.tensor((True, True, True, True, False, False, True, False, True, False), device=device)
         self.reference_fields = torch.tensor((0, 0, 0, 0, 0, 0, 1, 0, 2, 0), device=device)
 
-    def __call__(self, outputs, targets, valid, latest, prefix, prefix_valid, layouts, *, diagnostics=False):
+    def __call__(self, outputs, targets, valid, latest, prefix, prefix_valid, layouts,
+                 observed_extrema, observed_extrema_valid, *, diagnostics=False):
         pred, actual = native_fields(outputs), native_fields(targets)
         valid = valid.index_select(-1, self.fields)
         price_factor = (1000 / latest.index_select(-1, self.reference_fields).clamp_min(1e-12))[:, None, None]
@@ -101,7 +102,8 @@ class Consistency:
             context = prefix[:, frames, None].expand(-1, -1, 2, -1)
             observed = prefix_valid[:, frames]
             context_valid = torch.stack((torch.zeros_like(observed), observed), 2)
-            rolled, composed = rollup(child, available, layouts[:, frames, :, :width], context, context_valid)
+            modes = layouts[:, frames, :, :, :width]
+            rolled, composed = rollup(child, available, modes[..., 0, :], context, context_valid)
             direct_price = pred[:, direct, :]
             keep = composed & valid[:, direct, :]
 
@@ -111,13 +113,35 @@ class Consistency:
                                     (residual / (1+reference.detach().abs())).asinh())
                 return robust(delta).sum((0, -1))
 
-            part = [keep.sum((0, -1)), (disagreement(direct_price) + disagreement(actual[:, direct, :])) / 2]
+            # A covered child only supplies extrema bounds when it does not
+            # prove a full rollup. In the forming case the known 1s prefix
+            # supplies a bound even if the forecast of a child crosses an edge.
+            partial = modes[..., 1, :, None] & available[..., 1:3]
+            highs = torch.where(partial[..., 0], child[..., 1], -torch.inf).amax(-1)
+            lows = torch.where(partial[..., 1], child[..., 2], torch.inf).amin(-1)
+            observed = observed_extrema[:, frames]
+            observed_ok = observed_extrema_valid[:, frames]
+            causal_high = torch.where(observed_ok[..., 0], observed[..., 0], -torch.inf)
+            causal_low = torch.where(observed_ok[..., 1], observed[..., 1], torch.inf)
+            high = torch.stack((highs[..., 0], torch.maximum(highs[..., 1], causal_high)), -1)
+            low = torch.stack((lows[..., 0], torch.minimum(lows[..., 1], causal_low)), -1)
+            field_ok = valid[:, direct, 1:3]
+            keep_high = high.isfinite() & field_ok[..., 0] & ~keep[..., 1]
+            keep_low = low.isfinite() & field_ok[..., 1] & ~keep[..., 2]
+            high_violation = torch.where(keep_high, (high-direct_price[..., 1]).relu(), 0)
+            low_violation = torch.where(keep_low, (direct_price[..., 2]-low).relu(), 0)
+            scale = price_factor[..., 0]
+            part = [keep.sum((0, -1)), (disagreement(direct_price) + disagreement(actual[:, direct, :])) / 2,
+                    (keep_high.sum(0) + keep_low.sum(0)),
+                    (robust(scale*high_violation) + robust(scale*low_violation)).sum(0)]
             if diagnostics:
                 checked = keep[..., :4].all(-1)
                 error = (rolled[..., :4]-direct_price[..., :4]).abs().sum(-1)
                 part += [checked.sum(0), torch.where(checked, error, 0).sum(0)]
             results.append(torch.stack(part, -1).flatten(0, 1))
         totals = torch.cat(results)
-        count = totals[:, 0]
-        loss = (totals[:, 1] / count.clamp_min(1)).sum() / (count > 0).sum().clamp_min(1)
-        return loss, totals
+        def average(count, total):
+            return (total / count.clamp_min(1)).sum() / (count > 0).sum().clamp_min(1)
+        exact = average(totals[:, 0], totals[:, 1])
+        bounds = average(totals[:, 2], totals[:, 3])
+        return exact + .25 * bounds, totals

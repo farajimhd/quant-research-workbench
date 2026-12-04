@@ -76,7 +76,8 @@ class FormingOutput:
 
     def loss_parts(self, predictions, logs, valid, anchors, *, diagnostic=False, components=False):
         future, forming = predictions
-        base, base_ok, labels, labels_ok, prefix, prefix_ok, matches, _, latest_ok = anchors
+        (base, base_ok, labels, labels_ok, prefix, prefix_ok, matches,
+         extrema, extrema_ok, _, latest_ok) = anchors
         valid = mask_prices(valid, latest_ok)
         labels_ok = mask_prices(labels_ok, latest_ok)
         self.future.add_coordinate_error(future, logs, valid)
@@ -90,7 +91,7 @@ class FormingOutput:
         cross, totals = self.consistency(torch.cat((future["logs"], forming["logs"]), 1),
                                          torch.cat((logs, labels), 1), torch.cat((valid, labels_ok), 1),
                                          torch.where(latest_ok, latest_log, 0).exp(), prefix, prefix_ok,
-                                         matches, diagnostics=diagnostic)
+                                         matches, extrema, extrema_ok, diagnostics=diagnostic)
         cross = self.args.consistency_weight * cross
         return base_loss + form_loss + cross, detail, form_loss, cross, totals
 
@@ -109,7 +110,7 @@ class FormingEvaluation(FormingOutput, CachedEvaluation):
     def __init__(self, model, teacher, args):
         super().__init__(model, teacher, args)
         self.grouped = torch.zeros((4, 5, 3, 7), device="cuda", dtype=torch.float64)
-        self.alignment = torch.zeros((8, 4), device="cuda", dtype=torch.float64)
+        self.alignment = torch.zeros((8, 6), device="cuda", dtype=torch.float64)
         self.losses = torch.zeros(3, device="cuda", dtype=torch.float64)
         self.forming_invalid = torch.zeros((), device="cuda", dtype=torch.int64)
         self.offsets = torch.arange(4, device="cuda") * 5
@@ -163,10 +164,13 @@ class FormingEvaluation(FormingOutput, CachedEvaluation):
                         report[prefix+"down_recall_pct"] = 100*dh/down
                     if up:
                         report[prefix+"up_recall_pct"] = 100*uh/up
-        for i, (pairs, _, closes, err) in enumerate(self.alignment.tolist()):
+        for i, (pairs, _, bound_pairs, bound_loss, closes, err) in enumerate(self.alignment.tolist()):
             prefix = f"cross_timeframe/{NAMES[i//2]}_to_{NAMES[i//2+1]}/{'forming' if i%2 else 'next'}/"
             report[prefix+"field_pairs"] = int(pairs)
             report[prefix+"complete_trade_ohlc_pairs"] = int(closes)
+            report[prefix+"partial_extrema_pairs"] = int(bound_pairs)
+            if bound_pairs:
+                report[prefix+"partial_extrema_loss"] = bound_loss/bound_pairs
             if closes:
                 report[prefix+"trade_ohlc_disagreement_dollars"] = err/(4*closes)
         return report
