@@ -43,7 +43,7 @@ MOVE_LABELS_V2 = signed_labels(MOVE_EDGES_BPS)
 DOLLAR_LABELS = signed_labels(("0.01", "0.05", "0.25", "1", "5"))
 
 
-def session_target_counts(session, *, version=1):
+def session_target_counts(session, *, version=1, latest_1s=False):
     """Count already-loaded eligible origins using the forecast metric's anchor rules."""
     price_edges = PRICE_EDGES_V2 if version == 2 else PRICE_EDGES
     edges = MOVE_EDGES_BPS if version == 2 else MOVE_EDGES
@@ -53,14 +53,22 @@ def session_target_counts(session, *, version=1):
     exact = np.zeros((SLOTS, prices), dtype=np.int64)
     if not len(session.origins):
         return counts, exact
+    if latest_1s:
+        endpoint = session.endpoints[:, 0]
+        one = session.pools[0]
+        latest_price = one["values"][endpoint, 3].astype(np.float64)
+        latest_valid = one["valid"][endpoint, 3].astype(bool) & (latest_price > 0)
     slot = 0
     for frame, (pool, targets) in enumerate(zip(session.pools, session.targets)):
         close = pool["values"][:, 3].astype(np.float64)
         valid = pool["valid"][:, 3].astype(bool)
-        ends = session.endpoints[:, frame]
-        last = np.maximum.accumulate(np.where(valid, np.arange(len(close)), -1))[ends]
-        anchor = close[last.clip(0)]
-        available = (last >= ends - 63) & (anchor > 0)
+        if latest_1s:
+            anchor, available = latest_price, latest_valid
+        else:
+            ends = session.endpoints[:, frame]
+            last = np.maximum.accumulate(np.where(valid, np.arange(len(close)), -1))[ends]
+            anchor = close[last.clip(0)]
+            available = (last >= ends - 63) & (anchor > 0)
         for indices in targets.T:
             safe = indices.clip(0)
             keep = available & (indices >= 0) & valid[safe]
@@ -77,8 +85,10 @@ def session_target_counts(session, *, version=1):
 class TrainingCensus:
     """Track only fully committed sessions so a partial-session resume is exact."""
 
-    def __init__(self, output, release_hash, pass_index, saved, cursor, *, version=1):
+    def __init__(self, output, release_hash, pass_index, saved, cursor, *, version=1, latest_1s=False):
         grouping = GROUPING_V2 if version == 2 else GROUPING
+        if latest_1s:
+            grouping = dict(grouping, anchor="trade close from the last completed 1s origin bar")
         prices = len(grouping["price_edges"]) + 1
         moves = len(MOVE_LABELS_V2) if version == 2 else MOVES
         self.grouping = grouping

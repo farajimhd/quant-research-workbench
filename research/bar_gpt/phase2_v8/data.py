@@ -7,7 +7,8 @@ from numba import njit
 
 from ..phase2_v5.data import log_grid
 from ..phase2_v5.model import HORIZONS, SLOTS
-from ..phase2_v6.close_trials import QuoteSession
+from ..phase2_v6.close_trials import quote_context
+from ..phase2_v6.data import BarSession
 from ..v5.phase2_ar_shards.contract import FRAMES
 from ..v5.shards.sql import clock
 from zoneinfo import ZoneInfo
@@ -18,8 +19,8 @@ DURATIONS = (*FRAMES[:-1], 23400 * SECOND)
 STARTS = tuple(np.cumsum((0, *HORIZONS[:-1])).tolist())
 NY = ZoneInfo("America/New_York")
 # The extra column is the child's forming prediction, when such a head exists.
-CHILD_SLOTS = tuple(tuple(range(STARTS[f], STARTS[f] + HORIZONS[f])) +
-                    ((SLOTS + f - 1,) if f else ()) for f in range(4))
+CHILD_SLOTS = tuple(((SLOTS + f - 1,) if f else ()) +
+                    tuple(range(STARTS[f], STARTS[f] + HORIZONS[f])) for f in range(4))
 FIELDS = (0, 1, 2, 3, 4, 5, 9, 10, 15, 16)
 PRICE_FIELDS = (0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14, 15)
 
@@ -91,7 +92,9 @@ def align_children(child_starts, child_ends, start, end, cut, prefix_ok):
     available = np.where(selected, child_ends - child_starts, 0).sum(1)
     first = np.where(selected, child_starts, np.iinfo(np.int64).max).min(1)
     last = np.where(selected, child_ends, 0).max(1)
-    exact = prefix_ok & (cut < end) & (available == end - cut) & (first == cut) & (last == end)
+    previous_ends = np.maximum.accumulate(np.where(selected, child_ends, 0), axis=1)[:, :-1]
+    overlap = (selected[:, 1:] & (child_starts[:, 1:] < previous_ends)).any(1)
+    exact = prefix_ok & ~overlap & (cut < end) & (available == end - cut) & (first == cut) & (last == end)
     return selected & exact[:, None]
 
 
@@ -121,8 +124,8 @@ def physical_plan(pools, targets, origins):
         e = next_end[f]
         s = np.where(e > 0, e - DURATIONS[f], 0)
         if f:
-            s = np.column_stack((s, np.where(active[:, f-1], start[:, f-1], 0)))
-            e = np.column_stack((e, np.where(active[:, f-1], end[:, f-1], 0)))
+            s = np.column_stack((np.where(active[:, f-1], start[:, f-1], 0), s))
+            e = np.column_stack((np.where(active[:, f-1], end[:, f-1], 0), e))
         width = len(CHILD_SLOTS[f])
         next_close = next_end[f+1][:, 0]
         next_start = np.where(next_close > 0, next_close - DURATIONS[f+1], 0)
@@ -152,19 +155,21 @@ def session_plan(session):
     return tuple(np.concatenate(parts) for parts in zip(*plans))
 
 
-class FormingSession(QuoteSession):
+class FormingSession(BarSession):
     """Reuse the physical-bar cache, uploading only small per-origin side arrays."""
 
-    def __init__(self, session, teacher, token_batch, device, **kwargs):
-        super().__init__(session, teacher, token_batch, device, midpoint=True, **kwargs)
+    def __init__(self, session, teacher, token_batch, device, *, metrics=True, **kwargs):
+        super().__init__(session, teacher, token_batch, device, metrics=False, **kwargs)
         labels, elapsed, partial, observed, prefix, prefix_valid, matches = session_plan(session)
         transferred = [torch.from_numpy(np.ascontiguousarray(x)).to(device, non_blocking=True)
                        for x in (labels, elapsed, partial, observed, prefix, prefix_valid, matches)]
         self.labels, elapsed, partial, observed, self.prefix, self.prefix_valid, self.matches = transferred
         raw, _, valid, _ = self.targets[0]
         required = self.rows[:, 0]
-        self.latest = raw[required][:, [3, 9, 15]]
-        self.latest_ok = valid[required][:, [3, 9, 15]]
+        latest_bar, latest_valid = raw[required], valid[required]
+        self.latest = latest_bar[:, [3, 9, 15]]
+        self.latest_ok = latest_valid[:, [3, 9, 15]]
+        _, _, self.quote = quote_context(latest_bar, latest_valid)
         base = torch.where(self.latest_ok, self.latest, 1).clamp_min(1e-12).log()
         self.partial_logs = log_grid(partial, observed)
         price = self.partial_logs.reshape(-1, 4, 3, 6)
@@ -173,26 +178,27 @@ class FormingSession(QuoteSession):
         fields = torch.cat((torch.where(safe[..., :4] & self.latest_ok[:, None, :, None], price_fields, 0),
                             torch.where(safe[..., 4:], .1 * price[..., 4:], 0)), dim=-1)
         self.partial_features = torch.cat((fields.flatten(2), observed.float(), elapsed[..., None]), dim=-1)
-        self.extra_stream_tensors += (self.labels, self.prefix, self.prefix_valid, self.matches,
-                                      self.latest, self.latest_ok, self.partial_features)
+        self.extra_stream_tensors = (self.labels, self.prefix, self.prefix_valid, self.matches, self.quote,
+                                     self.latest, self.latest_ok, self.partial_features)
 
     def batch(self, indices, *, metrics=False, window_buffer=None):
-        bank, logs, valid, evidence = super().batch(indices, metrics=metrics, window_buffer=window_buffer)
+        bank, logs, valid, _ = super().batch(indices, metrics=False, window_buffer=window_buffer)
+        evidence = None
         if metrics:
-            raw, last, last_ok = evidence
-            evidence = (raw, self.latest[indices, None].expand_as(last),
-                        self.latest_ok[indices, None].expand_as(last_ok))
-        return (*bank, self.partial_features[indices]), logs, valid, evidence
+            raw = torch.cat([pool[table[indices].clamp_min(0)] for pool, _, _, table in self.targets], 1)
+            evidence = (raw, self.latest[indices, None].expand(-1, SLOTS, -1),
+                        self.latest_ok[indices, None].expand(-1, SLOTS, -1))
+        return (*bank, self.quote[indices], self.partial_features[indices]), logs, valid, evidence
 
     def forecast_anchors(self, indices):
-        anchors, anchor_valid, _ = super().forecast_anchors(indices)
+        anchors, anchor_valid = super().forecast_anchors(indices)
         # Broadcast the price reference across timeframes while preserving each
         # timeframe's existing activity units and coordinates.
         latest = anchors[:, :1].expand_as(anchors)
         latest_ok = anchor_valid[:, :1].expand_as(anchor_valid)
         for start in (0, 6, 12):
-            anchors[..., start:start+4] = latest[..., start+3:start+4].clone()
-            anchor_valid[..., start:start+4] = latest_ok[..., start+3:start+4].clone()
+            anchors[..., start:start+4] = latest[..., start:start+4].clone()
+            anchor_valid[..., start:start+4] = latest_ok[..., start:start+4].clone()
         forming_logs, forming_valid = [], []
         labels = self.labels[indices]
         for f, (_, pool, ok, _) in enumerate(self.targets[1:]):

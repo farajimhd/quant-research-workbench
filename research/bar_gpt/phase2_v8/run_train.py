@@ -155,6 +155,7 @@ def main():
     args.consistency_weight = previous["cross_timeframe"]["weight"]
     args.forecast_evidence = True
     args.component_logging = True
+    args.census_latest_1s = True
     args.midpoint_h01 = False
     args.relative_modes = output_layout("raw-ratio", "coord-ratio", "absolute")
     args.pass_origins_total = previous["schedule"]["candidates_per_pass"]
@@ -203,7 +204,7 @@ def main():
                 return
             sample = subset(units)
             if not opt.resume:
-                for name in ("training-target-distribution-v2.json", "ticker-symbols.json"):
+                for name in ("ticker-symbols.json",):
                     if (parent/name).is_file():
                         copyfile(parent/name, output/name)
                 shared.save_checkpoint(checkpoint, saved)

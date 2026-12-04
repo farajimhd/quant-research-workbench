@@ -78,13 +78,10 @@ def consistency(outputs, targets, valid, latest, prefix, prefix_valid, layouts, 
     refs = torch.stack([latest[:, i] for i in (0, 0, 0, 0, 1, 2)], -1)
     result = []
     for frame, slots in enumerate(CHILD_SLOTS):
-        # Reorder the forming child to the front for chronological first/last.
-        order = (*slots[-1:], *slots[:-1]) if frame else slots
-        columns = (len(slots)-1, *range(len(slots)-1)) if frame else tuple(range(len(slots)))
-        child = torch.stack([pred[:, slot] for slot in order], 1)
-        available = torch.stack([valid[:, slot] for slot in order], 1)
+        child = torch.stack([pred[:, slot] for slot in slots], 1)
+        available = torch.stack([valid[:, slot] for slot in slots], 1)
         for kind, slot in enumerate((STARTS[frame+1], SLOTS+frame)):
-            mask = torch.stack([layouts[:, frame, kind, i] for i in columns], 1)
+            mask = layouts[:, frame, kind, :len(slots)]
             context = prefix[:, frame]
             context_valid = prefix_valid[:, frame] if kind else torch.zeros_like(prefix_valid[:, frame])
             rolled, composed = rollup(child, available, mask, context, context_valid)

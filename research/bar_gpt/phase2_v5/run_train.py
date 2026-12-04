@@ -380,9 +380,11 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
     next_validation = ((step//args.validation_every)+1)*args.validation_every
     best = saved.get("best", float("inf")) if saved else float("inf")
     move_version = getattr(args, "fine_move_diagnostics", 1)
+    latest_census_anchor = getattr(args, "census_latest_1s", False)
     census_key = "training_census_v2" if move_version == 2 else "training_census"
     census = (TrainingCensus(args.output, contract["data"]["hash"], pass_index,
-                             saved.get(census_key) if saved else None, cursor, version=move_version)
+                             saved.get(census_key) if saved else None, cursor, version=move_version,
+                             latest_1s=latest_census_anchor)
               if training_sample is not None else None)
     counting = census is not None and census.active
     if saved:
@@ -404,7 +406,8 @@ def train_pass(args, units, teacher, model, optimizer, contract, reporter=None, 
                 or deadline is not None and time.monotonic() >= deadline)
     first, first_offset = cursor
     source = device_sessions(sessions(units, 0, first, args.workers,
-                                      count_targets=(lambda session: session_target_counts(session, version=move_version))
+                                      count_targets=(lambda session: session_target_counts(session, version=move_version,
+                                                                                           latest_1s=latest_census_anchor))
                                       if counting else None),
                              teacher, args, metrics=False,
                              session_type=session_type)
