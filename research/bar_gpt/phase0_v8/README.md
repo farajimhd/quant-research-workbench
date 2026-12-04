@@ -75,3 +75,13 @@ To continue the completed thirty-pass run for another five passes, point
 `--additional-passes 5 --start-lr 1e-6 --end-lr 1e-6`. The follow-up inherits
 the selected training batch and fixed validation batch, opens the original
 sealed pools, and preserves the best full-validation checkpoint through pass 35.
+
+Checkpoint selection uses the V8 reconstruction objective
+`0.5 × price_loss + 0.5 × activity_loss + 0.1 × coordinate_loss`.
+The older Phase 0 diagnostic is recorded separately as
+`legacy_reconstruction_loss`. For a paused continuation created before this
+fix, use `--resume --upgrade-reporting-from <previous-execution-revision>`
+with the deployed revision. The repair preserves the original files,
+reconstructs historical scores from their components, and retains the
+optimizer state and cursor. It requires the corrected winner's weights
+to be present in the saved best or final checkpoint.

@@ -25,9 +25,10 @@ def test_extension_keeps_final_optimizer_and_earlier_best(tmp_path, monkeypatch)
     shared.write_json(parent/"manifest.json",manifest)
     shared.write_json(parent/"progress.json",dict(state="complete",epochs=10,saved_step=50,validation_total=16))
     for number in range(1,11):
+        score = .1 if number==4 else .2
         shared.write_json(parent/f"validation-pass-{number}.json",
                           dict(full_split=True,data_pass=number,bars=16,step=5*number,
-                               loss=.1 if number==4 else .2))
+                               loss=score,price_loss=2*score,activity_loss=0.,coordinate_loss=0.))
     for name,number in (("best",4),("last",10)):
         shared.save_checkpoint(parent/f"checkpoint_{name}.pt",
                                dict(contract=contract,model={"readout.weight":torch.tensor([number])},
@@ -52,9 +53,10 @@ def test_extension_keeps_final_optimizer_and_earlier_best(tmp_path, monkeypatch)
     shared.write_json(prior/"manifest.json",config)
     shared.write_json(prior/"progress.json",dict(state="complete",epochs=30,saved_step=150,validation_total=16))
     for number in range(1,31):
+        score = .1 if number==4 else .2
         shared.write_json(prior/f"validation-pass-{number}.json",
                           dict(full_split=True,data_pass=number,bars=16,step=5*number,
-                               loss=.1 if number==4 else .2))
+                               loss=score,price_loss=2*score,activity_loss=0.,coordinate_loss=0.))
     shared.save_checkpoint(prior/"checkpoint_last.pt",
                            dict(last,contract=continued,step=150,cursor=[30,0,0,0]))
     shared.save_checkpoint(prior/"checkpoint_best.pt",dict(best,contract=continued))

@@ -7,12 +7,13 @@ os.environ.update(PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", MKL_NUM_THRE
 import argparse
 import json
 from pathlib import Path
-from shutil import copyfile
 
 import torch
 
 from ..phase2_v6.bar_encoder_handoff import best_encoder
 from . import run_train as base
+from .repair_validation import repair_run
+from .validation_loss import repair_report
 
 
 ADDITIONAL_PASSES = 20
@@ -89,8 +90,11 @@ def main():
                      default=ADDITIONAL_PASSES)
     cli.add_argument("--batch-comparison",type=Path)
     cli.add_argument("--resume",action="store_true")
+    cli.add_argument("--upgrade-reporting-from",help="Fix reporting while retaining this run's checkpoint contract")
     args = cli.parse_args()
     args.output = args.output.resolve()
+    if args.upgrade_reporting_from and not args.resume:
+        cli.error("The reporting upgrade requires --resume")
     args.extension_parent = args.extension_parent.resolve()
     if args.start_lr < args.end_lr:
         cli.error("The continuation must use a nonincreasing learning rate")
@@ -106,16 +110,34 @@ def main():
         manifest = output/"manifest.json"
         if args.resume:
             previous = base.read(manifest)
-            for key in ("source","extension","warm_start","model","teacher"):
+            for key in ("warm_start","model","teacher"):
                 if previous[key] != config[key]:
                     raise ValueError(f"Extension resume changed {key}")
+            expected = previous.get("execution_source",previous["source"])
+            previous_extension = previous["extension"]
+            expected_extension = dict(previous_extension,inherited_best={
+                **previous_extension["inherited_best"],
+                "validation_loss":config["extension"]["inherited_best"]["validation_loss"],
+            })
+            if expected_extension != config["extension"]:
+                raise ValueError("Extension resume changed its parent checkpoint or batch comparison")
+            contract.update(source=previous["source"],extension=previous_extension)
+            if args.upgrade_reporting_from:
+                if args.upgrade_reporting_from != expected or expected == args.source_revision:
+                    raise ValueError("Reporting upgrade does not name the paused execution revision")
+                previous["reporting_repair"] = repair_run(output,contract)
+                previous["execution_source"] = args.source_revision
+                base.shared.write_json(manifest,previous)
+            elif expected != args.source_revision:
+                raise ValueError("Extension resume requires the pinned execution revision")
+            config = previous
         else:
-            for number in range(1,parent_passes+1):
-                name = f"validation-pass-{number}.json"
-                copyfile(args.extension_parent/name,output/name)
-            copyfile(args.extension_parent/"validation-final.json",output/"validation-final.json")
-            base.shared.save_checkpoint(output/"checkpoint_best.pt",dict(best,contract=contract))
-            base.shared.save_checkpoint(output/"checkpoint_last.pt",dict(last,contract=contract))
+            names = [f"validation-pass-{number}.json" for number in range(1,parent_passes+1)]
+            for name in [*names,"validation-final.json"]:
+                base.shared.write_json(output/name,repair_report(base.read(args.extension_parent/name)))
+            value = config["extension"]["inherited_best"]["validation_loss"]
+            base.shared.save_checkpoint(output/"checkpoint_best.pt",dict(best,contract=contract,best=value))
+            base.shared.save_checkpoint(output/"checkpoint_last.pt",dict(last,contract=contract,best=value))
             base.shared.write_json(manifest,config)
         reporter = base.shared.Reporter(output,config,"disabled",upload_files=False)
         stopped = lambda: (output/"STOP").exists() or (output.parent/"STOP").exists()

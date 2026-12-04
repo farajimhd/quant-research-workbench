@@ -179,7 +179,9 @@ class Evaluation:
         report = self.metrics.result()
         total,price,activity,coord,count = self.totals.tolist()
         n,gap,spread,crossed,hits = self.quote.tolist()
-        report.update(loss=total/count,bars=int(count),origins=int(count),
+        legacy = report["metrics"].pop("loss",report["loss"])
+        report.update(loss=total/count,objective_loss=total/count,legacy_reconstruction_loss=legacy,
+                      bars=int(count),origins=int(count),
                       price_loss=price/count,activity_loss=activity/count,coordinate_loss=coord/count,
                       midpoint_gap_mae=gap/max(n,1),spread_mae=spread/max(n,1),crossed_quotes=int(crossed),
                       midpoint_gap_direction_pct=100*hits/max(n,1),quote_pairs=int(n))

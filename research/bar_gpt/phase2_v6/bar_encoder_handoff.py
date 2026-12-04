@@ -5,6 +5,7 @@ import math
 import torch
 
 from ..phase2_v5 import run_train as shared
+from ..phase0_v8.validation_loss import objective_from_terms
 from .run_train import read
 
 
@@ -33,15 +34,16 @@ def best_encoder(root, teacher_proof, forecast_parent):
         if (not report["full_split"] or report["data_pass"] != number
                 or report["bars"] != progress["validation_total"] or not math.isfinite(report["loss"])):
             raise ValueError(f"Invalid Phase 0 V8 full validation at pass {number}")
-    chosen = min(reports,key=lambda report:report["loss"])
+    chosen = min(reports,key=objective_from_terms)
+    score = objective_from_terms(chosen)
     checkpoint = root/"checkpoint_best.pt"
     best = shared.load_checkpoint(checkpoint,contract)
     if (best["step"] != chosen["step"] or best["cursor"] != [chosen["data_pass"],0,0,0]
-            or best["best"] != chosen["loss"] or end["best"] != chosen["loss"]):
+            or best["best"] not in (score,chosen["loss"]) or end["best"] != best["best"]):
         raise ValueError("Phase 0 V8 best checkpoint does not match its full-validation record")
     proof = read(checkpoint.with_suffix(".proof.json"))
     return best["model"], dict(path=str(checkpoint), sha256=proof["sha256"], step=best["step"],
-                               pass_index=chosen["data_pass"], validation_loss=chosen["loss"])
+                               pass_index=chosen["data_pass"], validation_loss=score)
 
 
 def apply_encoder(teacher, weights):

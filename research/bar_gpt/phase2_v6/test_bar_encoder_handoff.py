@@ -18,9 +18,10 @@ def test_best_encoder_requires_completion_and_uses_lowest_full_pass(tmp_path):
         best_encoder(tmp_path,teacher,parent)
 
     for number in range(1,11):
+        score = 1.0 if number == 3 else 2.0
         shared.write_json(tmp_path/f"validation-pass-{number}.json", {
             "bars":64, "data_pass":number, "step":10*number, "full_split":True,
-            "loss":1.0 if number == 3 else 2.0,
+            "loss":score, "price_loss":2*score,"activity_loss":0.,"coordinate_loss":0.,
         })
 
     def save(name, number):

@@ -24,6 +24,7 @@ from .data import bar_group, prepared_blocks, read_block, source_groups
 from .model import enable_bar_encoder
 from .train import (Evaluation, Update, learning_rate, pack_records, prepare,
                     prepare_packed_host)
+from .validation_loss import objective_from_terms
 
 
 SEED = 51771
@@ -76,7 +77,7 @@ def resume_manifest(old, config, args, store):
 
 
 def scalar_metrics(report, prefix):
-    return {prefix + key: float(value) for key, value in {**report, **report["metrics"]}.items()
+    return {prefix + key: float(value) for key, value in {**report["metrics"], **report}.items()
             if isinstance(value, (float, int, np.number)) and math.isfinite(value)}
 
 
@@ -340,9 +341,10 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
             reporter.update(stage="training sample")
             evaluate(teacher,dataset["parts"][0],args,store,bf16,step,epoch+1,
                      reporter,stopped,full=False,batch=validation_batch,training_sample=True)
-            new_best = best is None or result["loss"] < best
+            score = objective_from_terms(result)
+            new_best = best is None or score < best
             if new_best:
-                best = result["loss"]
+                best = score
             epoch,block_index,offset,consumed = epoch+1,0,0,0
             save()
             if new_best:
