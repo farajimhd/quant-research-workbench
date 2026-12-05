@@ -118,7 +118,7 @@ def main():
             pinned_encoder(teacher, handoff, proof)
             base.enable_bar_encoder(teacher)
             base.train(args, teacher, dataset, args.physical_bars, settings, reporter, stopped,
-                       contract, epochs=PASSES)
+                       contract, epochs=schedule["passes"])
             reporter.finish("complete")
         except InterruptedError:
             reporter.finish("stopped")
