@@ -140,11 +140,47 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
 }
 .review-heatmap button[aria-pressed=true] { border-color:var(--focus-ring); font-weight:700; }
 .review-direction-grid { border-collapse:separate; border-spacing:0; }
-.review-direction-grid thead th[colspan] { text-align:center; }
+.review-direction-key {
+  display:flex; align-items:center; flex-wrap:wrap; gap:4px 14px;
+  margin-bottom:9px; color:var(--muted-foreground); font-size:.75rem;
+}
+.review-direction-key b { color:var(--foreground); }
+.review-direction-grid,.review-direction-legend {
+  --review-direction-low:color-mix(in oklab,var(--danger) 32%,var(--card));
+  --review-direction-mid:color-mix(in oklab,var(--card-muted) 75%,var(--card));
+  --review-direction-high:color-mix(in oklab,var(--success) 32%,var(--card));
+}
+.review-direction-legend i {
+  inline-size:6rem; border:1px solid var(--border);
+  background:linear-gradient(to right in oklab,var(--review-direction-low),var(--review-direction-mid),var(--review-direction-high));
+}
+.review-direction-grid thead th[colspan] {
+  text-align:center; padding-block:6px; letter-spacing:.015em;
+  background:color-mix(in oklab,var(--metric-accent-4) 8%,var(--card-muted));
+}
+.review-direction-grid thead tr:nth-child(2) th { text-align:center; font-size:.75rem; }
 .review-direction-grid :is(th[scope="colgroup"],th[scope="row"],.review-direction-band) {
   border-inline-end:1px solid var(--border);
 }
-.review-direction-grid .review-direction-band { border-inline-start:1px solid var(--border); border-inline-end:0; }
+.review-direction-grid .review-direction-band {
+  border-inline-start:1px solid color-mix(in oklab,var(--muted-foreground) 32%,var(--border)); border-inline-end:0;
+}
+.review-direction-grid .review-direction-cell { padding-inline:7px; }
+.review-direction-cell:not(.is-empty) {
+  --low-weight:max(0%,calc(100% - 2 * var(--review-direction-score)));
+  --high-weight:max(0%,calc(2 * var(--review-direction-score) - 100%));
+  --low-ink:color-mix(in oklab,var(--danger) 46%,var(--card-foreground));
+  --high-ink:color-mix(in oklab,var(--success) 44%,var(--card-foreground));
+  background:color-mix(in oklab,var(--review-direction-high) var(--high-weight),
+    color-mix(in oklab,var(--review-direction-low) var(--low-weight),var(--review-direction-mid)));
+  color:color-mix(in oklab,var(--high-ink) var(--high-weight),
+    color-mix(in oklab,var(--low-ink) var(--low-weight),var(--card-foreground)));
+  font-weight:590;
+}
+.review-direction-cell.is-empty { color:var(--muted-foreground); }
+.review-direction-cell[data-picked] { box-shadow:inset 0 -2px var(--focus-ring); }
+.review-direction-grid :is(td,th) > button { padding-inline:0; }
+.review-direction-grid button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:1px; }
 .review-direction-grid tbody tr.review-direction-boundary > * {
   border-top:2px solid var(--muted-foreground);
 }
@@ -152,6 +188,9 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
   position:sticky; left:0; z-index:1; background:var(--card);
 }
 .review-direction-grid thead th[rowspan] { background:var(--card-muted); }
+.review-direction-grid tbody tr[data-direction="Flat"] > th {
+  background:color-mix(in oklab,var(--metric-accent-4) 9%,var(--card));
+}
 .review-direction-detail {
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));
   gap:3px 16px; overflow:auto; margin-bottom:8px;

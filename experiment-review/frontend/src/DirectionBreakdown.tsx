@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { integer, movesV2, number, pricesV2, value, type Report } from "./data";
 
 type Bucket = {price: number; move: number};
@@ -40,11 +40,18 @@ export function DirectionBreakdown({report,horizon,bucket,setBucket}: {
   return <>
     <div className="review-breakdown-key"><span><b>Down</b> &lt; −1 bp · <b>Flat</b> −1 through +1 bp · <b>Up</b> &gt; +1 bp</span>
       <span>Click a recall value to inspect the confusion counts.</span></div>
+    <div className="review-direction-key">
+      <span className="review-spectrum-legend review-direction-legend" aria-label="Score color scale from zero to one hundred percent">
+        <b>Score</b><span>0%</span><i aria-hidden="true"/><span>100%</span>
+      </span>
+      <span>Red is lower, neutral is midrange, green is higher</span>
+      <span>— unavailable</span>
+    </div>
     {selected && chosen && bucket && <div className="review-direction-detail">
       <table className="review-table"><caption>{pricesV2[bucket.price]} · Confusion matrix across all actual moves</caption>
         <thead><tr><th scope="col">Actual ↓ / Predicted →</th>{CLASSES.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead>
         <tbody>{selected.matrix.map((row,i)=><tr key={CLASSES[i]}><th scope="row">{CLASSES[i]}</th>
-          {row.map((count,j)=><td key={j} className={i===j?"review-score-positive":undefined}>{integer(count)}</td>)}</tr>)}</tbody>
+          {row.map((count,j)=><td key={j} className={count ? i===j ? "review-score-positive" : "review-score-negative" : undefined}>{integer(count)}</td>)}</tr>)}</tbody>
       </table>
       <table className="review-table"><caption>{names[bucket.move]} bps · {CLASSES[cls]} versus other directions</caption>
         <thead><tr><th scope="col">Actual ↓ / Predicted →</th><th scope="col">{CLASSES[cls]}</th><th scope="col">Other</th></tr></thead>
@@ -57,12 +64,13 @@ export function DirectionBreakdown({report,horizon,bucket,setBucket}: {
       <table className="review-table review-heatmap review-direction-grid">
         <thead><tr><th scope="col" rowSpan={2}>Actual move (bps)</th>
           {pricesV2.map(price=><th key={price} scope="colgroup" colSpan={4}>{price}</th>)}</tr>
-          <tr>{pricesV2.flatMap(price=>["Precision","Recall","F1","F2"].map(metric=>
-            <th key={price+metric} scope="col" aria-label={`${price} ${metric}`}>{metric}</th>))}</tr></thead>
+          <tr>{pricesV2.flatMap(price=>["Precision","Recall","F1","F2"].map((metric,i)=>
+            <th key={price+metric} scope="col" className={i===0?"review-direction-band":undefined}
+              aria-label={`${price} ${metric}`}>{metric}</th>))}</tr></thead>
         <tbody>{names.map((move,mi)=>{
           const cls = actualClass(mi);
           const edge = mi===CENTER-1 || mi===CENTER+2;
-          return <tr key={move} className={edge?"review-direction-boundary":undefined}>
+          return <tr key={move} className={edge?"review-direction-boundary":undefined} data-direction={CLASSES[cls]}>
             <th scope="row">{cls===1 && <strong>Flat · </strong>}{move}</th>
             {bands.map(({matrix,bins},price)=>{
               const counts = bins[mi];
@@ -89,10 +97,13 @@ function Group({precision,recall,f1,f2,title,picked,onSelect}: {
   precision?: number; recall?: number; f1?: number; f2?: number;
   title: string; picked: boolean; onSelect: ()=>void;
 }) {
-  return <>
-    <td className="review-direction-band">{number(precision,1)}</td>
-    <td><button type="button" title={title} aria-label={`Recall ${number(recall,1)}%. ${title}`}
-      disabled={recall===undefined} aria-pressed={picked} onClick={onSelect}>{number(recall,1)}</button></td>
-    <td>{number(f1,1)}</td><td>{number(f2,1)}</td>
-  </>;
+  return <>{[precision,recall,f1,f2].map((score,index)=>{
+    const className = `review-direction-cell${score===undefined?" is-empty":""}${index===0?" review-direction-band":""}`;
+    const style = score===undefined ? undefined : {"--review-direction-score":`${score}%`} as CSSProperties;
+    return <td key={index} className={className} style={style} data-picked={picked || undefined} title={title}>
+      {index===1 ? <button type="button" aria-label={`Recall ${number(recall,1)}%. ${title}`}
+        disabled={recall===undefined} aria-pressed={picked} onClick={onSelect}>{number(recall,1)}</button>
+        : number(score,1)}
+    </td>;
+  })}</>;
 }
