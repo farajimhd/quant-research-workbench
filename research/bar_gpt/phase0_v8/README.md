@@ -99,3 +99,7 @@ The new losses use log-basis points and check source validity. The decoder
 projects high and low outside the body. The wick and consistency penalties
 operate before projection, so negative extensions still receive gradients.
 The report counts OHLC violations before and after projection.
+
+Pass `--continue-from <completed-geometry-runtime>` with a new output directory
+to run passes 6–10 at a fixed `2e-6`. The continuation carries forward the final
+optimizer and RNG state, the overall step, and the verified best checkpoint.

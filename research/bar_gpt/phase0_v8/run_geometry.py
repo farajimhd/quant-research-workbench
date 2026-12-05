@@ -18,6 +18,28 @@ from . import geometry, run_train as base
 
 PASSES = 5
 RATE = 5e-6
+CONTINUATION_RATE = 2e-6
+
+
+def continuation_state(root, contract):
+    """Verify the final and best checkpoints from the completed first segment."""
+    original = base.read(root / "manifest.json")["execution_model"]
+    expected = {key: value for key, value in contract.items() if key != "source"}
+    if any(original.get(key) != value for key, value in expected.items()):
+        raise ValueError("Continuation changed the geometry objective, data, or training configuration")
+    progress = base.read(root / "progress.json")
+    if progress["state"] != "complete" or (root / "STOP").exists():
+        raise ValueError("Continuation requires a completed first segment")
+    last_path = root / "checkpoint_last.pt"
+    last = base.shared.load_checkpoint(last_path, original)
+    best = base.shared.load_checkpoint(root / "checkpoint_best.pt", original)
+    validation = base.read(root / f"validation-pass-{PASSES}.json")
+    if (last["cursor"] != [PASSES, 0, 0, 0] or not validation["full_split"]
+            or last["step"] != validation["step"] or last["step"] != progress["saved_step"]
+            or last["best"] != best["best"]):
+        raise ValueError("Resume point does not match the completed full validation")
+    receipt = base.read(last_path.with_suffix(".proof.json"))
+    return last, best, dict(parent=str(root), step=last["step"], sha256=receipt["sha256"])
 
 
 def main():
@@ -26,11 +48,14 @@ def main():
     parser.add_argument("--physical-bars", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-revision", required=True)
+    parser.add_argument("--continue-from", type=Path, help="Continue the completed five-pass geometry run")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     args.output = args.output.resolve()
     args.phase2_parent = args.phase2_parent.resolve()
     args.physical_bars = args.physical_bars.resolve()
+    if args.continue_from:
+        args.continue_from = args.continue_from.resolve()
     args.device = "cuda"
     args.candle_geometry = True
 
@@ -57,6 +82,12 @@ def main():
                                    log_bps=geometry.LOG_BPS),
                     warm_start=handoff, stopped_forecast=stopped_parent, schedule=schedule,
                     optimizer="AdamW-fused", seed=base.SEED, settings=settings)
+    if args.continue_from:
+        last, best, extension = continuation_state(args.continue_from, contract)
+        schedule = dict(schedule, passes=2 * PASSES,
+                        extension=dict(passes=PASSES, start=CONTINUATION_RATE,
+                                       end=CONTINUATION_RATE, first_pass_index=PASSES))
+        contract.update(schedule=schedule, continuation=extension)
     config = dict(version="phase0-v8-candle-geometry-v1", source=args.source_revision,
                   execution_model=contract, model=dict(encoder_run["model"], schedule=schedule),
                   warm_start=handoff, teacher=prior["teacher"], dataset_source=encoder_run["dataset_source"],
@@ -74,6 +105,9 @@ def main():
             if base.read(manifest)["execution_model"] != contract:
                 raise ValueError("Geometry resume changed its checkpoint contract")
         else:
+            if args.continue_from:
+                base.shared.save_checkpoint(args.output / "checkpoint_best.pt", dict(best, contract=contract))
+                base.shared.save_checkpoint(args.output / "checkpoint_last.pt", dict(last, contract=contract))
             base.shared.write_json(manifest, config)
         reporter = base.shared.Reporter(args.output, config, "disabled", upload_files=False)
         stopped = lambda: (args.output / "STOP").exists() or (args.output.parent / "STOP").exists()
