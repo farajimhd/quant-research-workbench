@@ -85,3 +85,17 @@ with the deployed revision. The repair preserves the original files,
 reconstructs historical scores from their components, and retains the
 optimizer state and cursor. It requires the corrected winner's weights
 to be present in the saved best or final checkpoint.
+### Candle geometry follow-up
+
+`python -B -m research.bar_gpt.phase0_v8.run_geometry --phase2-parent <stopped-phase2-run> --physical-bars <sealed-physical-bar-root> --output <new-runtime> --source-revision <snapshot-revision>`
+
+Starts from the exact frozen Phase 0 weights named by the stopped Phase 2 run.
+The run uses five full passes at a fixed learning rate of `5e-6`, a fresh
+AdamW optimizer, and local reports. Resume the same run with `--resume`.
+
+The objective retains the standard price, activity and coordinate losses and
+adds signed body, wick-length and OHLC consistency losses, each weighted 0.1.
+The new losses use log-basis points and check source validity. The decoder
+projects high and low outside the body. The wick and consistency penalties
+operate before projection, so negative extensions still receive gradients.
+The report counts OHLC violations before and after projection.

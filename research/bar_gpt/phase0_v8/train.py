@@ -105,15 +105,16 @@ def prepare_packed_host(teacher, plan):
 
 
 class Update:
-    def __init__(self, teacher, optimizer, batch, *, bf16, graph):
+    def __init__(self, teacher, optimizer, batch, *, bf16, graph, candle_geometry=False):
         self.teacher, self.optimizer = teacher,optimizer
         self.params = [p for p in teacher.parameters() if p.requires_grad]
         self.bf16, self.graph_enabled, self.batch = bf16,graph,batch
         self.graph = None
+        self.candle_geometry = candle_geometry
 
     def backward(self, features, logs, valid):
-        out = reconstruct(self.teacher,features,bf16=self.bf16)
-        result, parts = loss(self.teacher,out,logs,valid)
+        out = reconstruct(self.teacher,features,bf16=self.bf16,candle_geometry=self.candle_geometry)
+        result, parts = loss(self.teacher,out,logs,valid,candle_geometry=self.candle_geometry)
         result.backward()
         norm = torch.nn.utils.clip_grad_norm_(self.params,1.)
         return torch.stack((result.detach(),norm.detach(),*(t.detach() for t in parts)))
@@ -145,18 +146,27 @@ class Update:
 
 
 class Evaluation:
-    def __init__(self, device):
+    def __init__(self, device, *, candle_geometry=False):
         self.metrics = Metrics(device)
-        self.totals = torch.zeros(5,dtype=torch.float64,device=device)
+        self.candle_geometry = candle_geometry
+        self.totals = torch.zeros(8 if candle_geometry else 5,dtype=torch.float64,device=device)
         self.quote = torch.zeros(5,dtype=torch.float64,device=device)
+        self.wicks = torch.zeros(3,dtype=torch.int64,device=device)
 
     @torch.no_grad()
     def add(self, teacher, batch, bf16, *, width=1):
         features,logs,valid,raw,original,frames = batch
-        out = reconstruct(teacher,features,bf16=bf16)
-        objective, parts = loss(teacher,out,logs,valid)
+        out = reconstruct(teacher,features,bf16=bf16,candle_geometry=self.candle_geometry)
+        objective, parts = loss(teacher,out,logs,valid,candle_geometry=self.candle_geometry)
         n = len(raw)
         self.totals.add_(torch.stack((objective,*parts,objective.new_ones(()))).double()*n)
+        if self.candle_geometry:
+            complete = valid.unflatten(-1, (3, 6))[..., :4].all(-1)
+            upper, lower = out["code"].unflatten(-1, (3, 6))[..., 2:4].unbind(-1)
+            opened, high, low, close = out["logs"].unflatten(-1, (3, 6))[..., :4].unbind(-1)
+            crossed = (high < torch.maximum(opened, close)) | (low > torch.minimum(opened, close))
+            self.wicks.add_(torch.stack((complete.sum(),
+                (complete & ((upper < 0) | (lower < 0))).sum(), (complete & crossed).sum())))
         def grouped(value):
             return value.reshape(n//width,width,*value.shape[1:])
 
@@ -177,7 +187,7 @@ class Evaluation:
 
     def result(self):
         report = self.metrics.result()
-        total,price,activity,coord,count = self.totals.tolist()
+        total,price,activity,coord,*extras,count = self.totals.tolist()
         n,gap,spread,crossed,hits = self.quote.tolist()
         legacy = report["metrics"].pop("loss",report["loss"])
         report.update(loss=total/count,objective_loss=total/count,legacy_reconstruction_loss=legacy,
@@ -185,6 +195,13 @@ class Evaluation:
                       price_loss=price/count,activity_loss=activity/count,coordinate_loss=coord/count,
                       midpoint_gap_mae=gap/max(n,1),spread_mae=spread/max(n,1),crossed_quotes=int(crossed),
                       midpoint_gap_direction_pct=100*hits/max(n,1),quote_pairs=int(n))
+        if self.candle_geometry:
+            report.update(zip(("body_loss", "wick_loss", "ohlc_loss"), (value/count for value in extras)))
+            complete, raw_bad, projected_bad = self.wicks.tolist()
+            report.update(ohlc_checked=complete, unconstrained_ohlc_violations=raw_bad,
+                          ohlc_violations=projected_bad)
+            if projected_bad:
+                raise ValueError("Phase 0 candle projection produced invalid OHLC")
         if report["nonfinite"]:
             raise FloatingPointError("Failed reconstruction predictions during evaluation")
         return report

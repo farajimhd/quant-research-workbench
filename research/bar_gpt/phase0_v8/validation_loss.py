@@ -2,9 +2,14 @@
 
 import math
 
+from . import geometry
+
 
 def objective_from_terms(report):
     value = .5*(report["price_loss"] + report["activity_loss"]) + .1*report["coordinate_loss"]
+    if "body_loss" in report:
+        value += (geometry.BODY_WEIGHT * report["body_loss"] + geometry.WICK_WEIGHT * report["wick_loss"]
+                  + geometry.OHLC_WEIGHT * report["ohlc_loss"])
     if not math.isfinite(value):
         raise ValueError("Nonfinite V8 validation objective")
     if "objective_loss" in report:

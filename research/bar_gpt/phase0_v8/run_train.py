@@ -145,7 +145,7 @@ def batches(store, parts, workers, *, seed, cursor=(0,0), cap=None, packed=False
 
 def evaluate(teacher, parts, args, store, bf16, step, epoch, reporter, stopped, *, full, batch,
              training_sample=False):
-    scorer = Evaluation("cuda")
+    scorer = Evaluation("cuda",candle_geometry=getattr(args,"candle_geometry",False))
     started = perf_counter()
     count = 0
     scope = "validation" if full else "training" if training_sample else "development"
@@ -242,7 +242,8 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
     validation_batch = setting.get("validation_batch",batch)
     named = {k:p for k,p in teacher.named_parameters() if p.requires_grad}
     opt = torch.optim.AdamW(named.values(),lr=learning_rate(0),fused=True)
-    update = Update(teacher,opt,batch,bf16=bf16,graph=setting["graph"])
+    candle_geometry = getattr(args,"candle_geometry",False)
+    update = Update(teacher,opt,batch,bf16=bf16,graph=setting["graph"],candle_geometry=candle_geometry)
     path = args.output/"checkpoint_last.pt"
     step, epoch, block_index, offset, consumed, best = 0, 0, 0, 0, 0, None
     if Path(path).exists():
@@ -310,12 +311,15 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
                         seen = epoch*total+consumed
                         now = perf_counter()
                         rate = (seen-last_count)/max(.001,now-last_report)
-                        value, norm, price, activity, coordinate = outcome.tolist()
-                        reporter.log({"train/loss":value,"train/gradient_norm":norm,
+                        value, norm, price, activity, coordinate, *geometry_parts = outcome.tolist()
+                        metrics = {"train/loss":value,"train/gradient_norm":norm,
                             "train/price_loss":price,"train/activity_loss":activity,
                             "train/coordinate_loss":coordinate,"train/origins":seen,
                             "train/origins_per_second":rate,"train/learning_rate":lr,
-                            "train/loader_wait_seconds":loader_wait},step)
+                            "train/loader_wait_seconds":loader_wait}
+                        if candle_geometry:
+                            metrics.update(zip(("train/body_loss","train/wick_loss","train/ohlc_loss"),geometry_parts))
+                        reporter.log(metrics,step)
                         reporter.update(step=step,done=seen,pass_origins_done=consumed,
                                         windows_per_second=rate,loss=value)
                         last_report,last_count,loader_wait=now,seen,0.
