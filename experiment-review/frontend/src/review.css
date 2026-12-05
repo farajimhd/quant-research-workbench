@@ -139,6 +139,20 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
   border:1px solid var(--border);
 }
 .review-heatmap button[aria-pressed=true] { border-color:var(--focus-ring); font-weight:700; }
+.review-direction-grid thead th[colspan] { text-align:center; }
+.review-direction-grid :is(th[scope="colgroup"],th[scope="row"],.review-direction-band) {
+  border-inline-end:1px solid var(--border);
+}
+.review-direction-grid .review-direction-band { border-inline-start:1px solid var(--border); border-inline-end:0; }
+.review-direction-grid tbody tr.review-direction-boundary > * {
+  border-top:2px solid var(--muted-foreground);
+}
+.review-direction-grid :is(th[scope="row"],th[rowspan]) {
+  position:sticky; left:0; z-index:1; background:var(--card);
+}
+.review-direction-grid thead th[rowspan] { background:var(--card-muted); }
+.review-direction-detail { overflow:auto; margin-bottom:8px; }
+.review-direction-detail .review-table { width:auto; min-width:min(440px,100%); }
 .review-facts { display:grid; grid-template-columns:auto 1fr; gap:7px 12px; margin:0; }
 .review-facts dt { color:var(--muted-foreground); }
 .review-facts dd { margin:0; overflow-wrap:anywhere; }

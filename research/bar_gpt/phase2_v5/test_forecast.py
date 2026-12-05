@@ -257,3 +257,23 @@ def test_bps_dollars_and_census_reconcile(tmp_path):
     census.publish(1, 5)
     assert (tmp_path / "training-target-distribution-v2.json").is_file()
     assert not TrainingCensus(tmp_path, "release", 3, None, (0, 0), version=2).active
+
+
+def test_price_by_move_direction_keeps_inclusive_one_bp_and_masks_invalid_rows():
+    from .model import SLOTS
+    from .move_diagnostics import MoveMetrics
+
+    actual = torch.tensor([9998, 9999, 10000, 10001, 10002, 10002], dtype=torch.float64)
+    forecast = torch.tensor([10002, 9999, 10001, 9998, 10002, 9998], dtype=torch.float64)
+    actual, forecast = (x[:, None].expand(-1, SLOTS) for x in (actual, forecast))
+    keep = torch.ones_like(actual, dtype=torch.bool)
+    keep[-1] = False
+    stats = MoveMetrics("cpu", version=2)
+    stats.add(forecast, actual, torch.full_like(actual, 10000), keep)
+    report = stats.result()
+    stem = "1s/h01/trade/fine_move_v2/7/"
+    assert report["direction_deadband_bps"] == 1
+    expected = {10:(0,0,1), 11:(0,1,0), 12:(0,1,0), 13:(1,0,0), 14:(0,0,1)}
+    for move, counts in expected.items():
+        assert tuple(report[f"{stem}{move}/predicted_{side}_1bp_count"] for side in ("down","flat","up")) == counts
+        assert report[f"{stem}{move}/count"] == 1

@@ -1,6 +1,7 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { CurveChart } from "./Chart";
 import { MetricPicker } from "./MetricPicker";
+import { DirectionBreakdown } from "./DirectionBreakdown";
 import { edgeBps, integer, number, value, useLocal, useRead, movesV1, movesV2, pricesV2,
   type Run, type Report, type Evaluation, type Points, type Detail } from "./data";
 
@@ -368,6 +369,7 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
   const mae = value(report, base+"comparable_close_mae");
   const baseline = value(report, base+"persistence_close_mae");
   const visibleView = v2 ? view : "heatmap";
+  const classification = v2 && visibleView==="heatmap" && metric==="direction-1bp";
   const cellPrefixes = visibleView==="dollars" ? DOLLAR_BANDS.map((_,i)=>base+`dollar_move/${i}/`)
     : visibleView==="prices" ? prices.map((_,i)=>base+`price_summary/${i}/`)
     : moves.flatMap((_,move)=>prices.map((_,price)=>base+`${stem}/${price}/${move}/`));
@@ -402,7 +404,9 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
       {!barReport && <label>Horizon <select aria-label="Horizon" value={horizon} onChange={e => setHorizon(e.target.value)}>
         {[...new Set([horizon,...horizons])].map(k => <option key={k}>{k}</option>)}</select></label>}
       {!barReport && visibleView==="heatmap" && <label>Show <select aria-label="Displayed metric" value={metric} onChange={e => setMetric(e.target.value)}>
-        <option value="skill">MAE skill (%)</option><option value="direction_accuracy_pct">Direction hit (%)</option>
+        <option value="skill">MAE skill (%)</option>
+        {v2 && <option value="direction-1bp">Direction classification (±1 bp)</option>}
+        <option value="direction_accuracy_pct">{v2 ? "Exact-sign hit (%)" : "Direction hit (%)"}</option>
         <option value="close_mae">MAE ($)</option><option value="count">Pairs</option>
       </select></label>}
       {v2 && <label>View <select aria-label="View" value={view} onChange={e=>setView(e.target.value)}>
@@ -431,7 +435,8 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
     </div>}
     {horizons.length>0 && (showDirection || showError || metric==="skill" && visibleView==="heatmap") &&
       <div className="review-breakdown-key">
-        {showDirection && <span>Direction · down, flat, up · green above <strong>33⅓%</strong>, red below</span>}
+        {showDirection && <span>{v2 ? "Exact sign · only zero is flat"
+          : "Direction · down, flat, up · green above 33⅓%, red below"}</span>}
         {showError && <>
           <span>MAE · green below last-close MAE, red above</span>
           {(lacksBaseline("close_mae","persistence_close_mae") || lacksBaseline("mae_bps","baseline_bps")) &&
@@ -466,7 +471,7 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
         const error = value(report,prefix+"close_mae"), ref = value(report,prefix+"persistence_close_mae");
         const skill = maeSkill(error,ref);
         return <tr key={label}><th>{label}</th><td>{integer(value(report,prefix+"count"))}</td>
-          <td className={scoreColor(direction,directionThreshold)}>{number(direction,1)}</td>
+          <td>{number(direction,1)}</td>
           <td {...errorColor(error,ref,range)}>{number(error,4)}</td><td>{number(ref,4)}</td>
           <td className={scoreColor(skill,0)}>{number(skill,2)}</td></tr>;
       })}</tbody></table></div>
@@ -489,6 +494,7 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
           style={{"--review-error-position":`${share ?? 0}%`} as CSSProperties}
           title="Share of total absolute dollar error">{number(share,1)}</td></tr>;
     })}</tbody></table></div>
+    : classification ? <DirectionBreakdown report={report} horizon={horizon} bucket={bucket} setBucket={setBucket}/>
     : <div className="review-table-scroll"><table className="review-table review-heatmap">
       <thead><tr><th>Actual move (bps)</th>{prices.map(p => <th key={p}>{p}</th>)}</tr></thead>
       <tbody>{moves.map((m, move) => <tr key={m}><th>{m}</th>{prices.map((p, price) => {
@@ -501,13 +507,13 @@ export function Breakdown({ report, selected, onSelect, bucket, setBucket, repor
         const color = metric==="count" ? pairColor(n,pairRange)
           : metric==="close_mae" ? errorColor(shown,ref,range)
           : { className:metric==="skill" ? scoreColor(shown,0)
-            : metric==="direction_accuracy_pct" ? scoreColor(shown,directionThreshold) : undefined };
+            : metric==="direction_accuracy_pct" && !v2 ? scoreColor(shown,directionThreshold) : undefined };
         return <td key={p} {...color}>
           <button type="button" disabled={!n} aria-pressed={picked} onClick={() => setBucket(picked ? null : { price,move })}
             title={`${p} · ${m} bps · ${integer(n)} pairs${score===undefined?"":` · ${number(score,1)}% skill`}`}>{number(shown,metric==="count"?0:metric==="close_mae"?4:1)}</button>
         </td>;
       })}</tr>)}</tbody></table></div>}
-    {!barReport && <p className="review-muted">{visibleView==="diagnostics"
+    {!barReport && !classification && <p className="review-muted">{visibleView==="diagnostics"
       ? "Recall is the share of each actual move class that the forecast correctly identifies."
       : v2 ? "Exact flat is separate from nonzero moves inside 1 bp." : "Legacy buckets are displayed in bps. The center includes moves within ±1 bp."}
       {bucket && ` Selected · ${prices[bucket.price] ?? "—"} · ${moves[bucket.move] ?? "—"} bps.`}</p>}

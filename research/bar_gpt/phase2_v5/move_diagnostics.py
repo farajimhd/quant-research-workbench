@@ -158,12 +158,14 @@ class MoveMetrics:
             self.dollars = torch.tensor(DOLLAR_EDGES, dtype=torch.float64, device=device)
             self.dollar_totals = torch.zeros((4, SLOTS, len(DOLLAR_LABELS) * self.stripes),
                                              dtype=torch.float64, device=device)
+            self.direction = torch.zeros((SLOTS, cells * 3 * self.stripes), dtype=torch.int64, device=device)
 
     def reset(self):
         self.totals.zero_()
         self.hist.zero_()
         if self.v2:
             self.dollar_totals.zero_()
+            self.direction.zero_()
 
     def add(self, forecast, actual, anchor, keep):
         divisor = torch.where(keep, anchor.clamp_min(1e-12), 1)
@@ -191,6 +193,9 @@ class MoveMetrics:
         index = group * self.stripes + rows % self.stripes
         self.totals.scatter_add_(-1, index.expand_as(fields), fields)
         if self.v2:
+            predicted = (forecast_move > self.moves[0]).long() - (forecast_move < -self.moves[0]).long() + 1
+            direction_index = (group * 3 + predicted.T) * self.stripes + rows % self.stripes
+            self.direction.scatter_add_(-1, direction_index, keep.T.long())
             dollar_group = len(DOLLAR_EDGES) + 1 + actual_sign.long() * (
                 torch.bucketize(baseline.contiguous(), self.dollars) + 1)
             dollar_index = dollar_group.T.contiguous() * self.stripes + rows % self.stripes
@@ -211,6 +216,11 @@ class MoveMetrics:
         fine = FINE_V2 if self.v2 else "fine_move"
         dollar = (self.dollar_totals.view(4, SLOTS, len(DOLLAR_LABELS), self.stripes).sum(-1).cpu().numpy()
                   if self.v2 else None)
+        if self.v2:
+            result["direction_deadband_bps"] = float(MOVE_EDGES_BPS[0])
+            direction = self.direction.view(SLOTS, self.price_count, self.move_count, 3, self.stripes).sum(-1).cpu().numpy()
+            if not np.array_equal(direction.sum(-1), totals[0]):
+                raise ValueError("Direction classification and valid pair counts differ")
         for slot, prefix in enumerate(SLOT_NAMES):
             for band in range(-1, self.price_count):
                 cells = totals[:, slot].sum(1) if band == -1 else totals[:, slot, band]
@@ -219,6 +229,9 @@ class MoveMetrics:
                     key = f"{prefix}/trade/{fine}/{band}/{group}"
                     result[f"{key}/count"] = int(n)
                     result[f"{key}/exact_flat_count"] = int(exact)
+                    if self.v2 and band >= 0 and n:
+                        for label, count in zip(("down", "flat", "up"), direction[slot, band, group]):
+                            result[f"{key}/predicted_{label}_1bp_count"] = int(count)
                     if n:
                         selected = int(np.searchsorted(bins[group].cumsum(), math.ceil(.9 * n)))
                         result.update({f"{key}/direction_accuracy_pct": 100 * hits / n,
