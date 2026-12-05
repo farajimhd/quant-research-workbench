@@ -1,5 +1,6 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { CurveChart } from "./Chart";
+import { MetricPicker } from "./MetricPicker";
 import { edgeBps, integer, number, value, useLocal, useRead, movesV1, movesV2, pricesV2,
   type Run, type Report, type Evaluation, type Points, type Detail } from "./data";
 
@@ -289,7 +290,8 @@ function ForecastPerformance({report,horizons}: {report?: Report; horizons: stri
 }
 
 export function Curves({ base, theme, select }: { base: string; theme: string; select?: (step: number) => void }) {
-  const keys = useRead<string[]>(base ? base + "/metrics" : null, 6000).data ?? [];
+  const metrics = useRead<string[]>(base ? base + "/metrics" : null, 6000);
+  const keys = metrics.data ?? [];
   const [requested, setRequested] = useLocal("experiment-review:curve-metric","");
   const key = keys.includes(requested) ? requested : PRIMARY_KEYS.find(k => keys.includes(k)) ?? keys[0] ?? "";
   const mode = key.endsWith("/loss") && PRIMARY_KEYS.slice(0, 3).includes(key);
@@ -305,13 +307,9 @@ export function Curves({ base, theme, select }: { base: string; theme: string; s
     { label: "Validation", points: val.data ?? [], color: "--metric-accent-3" },
   ], [key, selected.data, dev.data, val.data]);
   return <div className="review-curve">
-    <div className="review-panel-controls"><label>Metric <select aria-label="Metric" value={key} onChange={e => setRequested(e.target.value)}>
-      {keys.some(k => k.includes("/loss_base/")) && <optgroup label="Timeframe loss">
-        {keys.filter(k => k.includes("/loss_base/")).map(k => <option key={k}>{k}</option>)}
-      </optgroup>}
-      <optgroup label="Other metrics">
-        {keys.filter(k => !k.includes("/loss_base/")).map(k => <option key={k}>{k}</option>)}
-      </optgroup></select></label>
+    <div className="review-panel-controls">
+      <MetricPicker keys={keys} selected={key} onSelect={setRequested}
+        emptyLabel={metrics.error ? "Metrics unavailable" : metrics.data ? "No saved metrics" : "Loading metrics…"}/>
       <span className="review-muted">{key.includes("/loss_base/")
         ? "Timeframe loss · weighted price, activity and coordinate terms"
         : "Optimizer step · click a point to select the nearest saved evaluation"}</span>

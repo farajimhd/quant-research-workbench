@@ -234,6 +234,35 @@ body:has(.review-canvas[data-maximized="true"]) { overflow:hidden; }
 .review-panel-options section + section { border-top:1px solid var(--border); margin-top:7px; padding-top:4px; }
 .review-picker-results .review-panel-option-icon { flex:none; color:var(--metric-accent-4); }
 .review-panel-option-copy { flex:1; min-width:0; overflow-wrap:anywhere; }
+.review-metric-trigger { max-width:min(390px,100%); }
+.review-metric-trigger small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.review-metric-dialog {
+  width:min(580px,calc(var(--app-zoomed-viewport-width,100vw) - 24px));
+  max-height:calc(var(--app-zoomed-viewport-height,100vh) - 24px);
+}
+.review-metric-dialog .review-dialog-content {
+  max-height:min(640px,calc(var(--app-zoomed-viewport-height,100vh) - 26px));
+}
+.review-metric-results { overscroll-behavior:contain; }
+.review-metric-branches { list-style:none; padding:0; margin:0; }
+.review-metric-branches .review-metric-branches {
+  margin-inline-start:13px; padding-inline-start:7px; border-inline-start:1px solid var(--border);
+}
+.review-metric-results > .review-metric-branches > li + li { margin-top:4px; }
+.review-metric-results > .review-metric-branches > li > button {
+  background:var(--card-muted); border-color:var(--border);
+}
+.review-metric-results > .review-metric-branches > li > button:hover { background:var(--accent-soft); }
+.review-metric-results :is(.review-metric-folder,.review-metric-leaf) {
+  justify-content:flex-start; padding:6px 8px; gap:8px; font:inherit; font-size:.85rem; min-height:32px;
+}
+.review-metric-results .review-metric-folder { font-weight:620; }
+.review-metric-folder span,.review-metric-leaf span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.review-metric-folder small { font-variant-numeric:tabular-nums; }
+.review-metric-results svg { flex:none; color:var(--muted-foreground); }
+.review-metric-folder svg:nth-child(2),.review-metric-leaf[aria-current] svg { color:var(--metric-accent-4); }
+.review-metric-results .review-metric-leaf[aria-current] { background:var(--accent-soft); border-color:var(--border); font-weight:650; }
+.review-metric-results button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .review-table caption {
   caption-side: top;
   padding: .55em .7em;
