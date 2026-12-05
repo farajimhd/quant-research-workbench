@@ -106,6 +106,26 @@ def test_observed_daily_extrema_impose_gradient_without_exact_coverage():
     assert output.grad[..., 3].count_nonzero() == 0
 
 
+def test_large_activity_inverse_has_finite_gradients_with_and_without_coverage():
+    outputs = torch.full((2, 23, 18), 3.).requires_grad_()
+    targets = outputs.detach().clone()
+    valid = torch.ones_like(outputs, dtype=torch.bool)
+    with torch.no_grad():
+        outputs[0, 0, 4] = 125.
+        outputs[1, 17, 4] = 125.
+    valid[1, 17, 4] = False
+    layout = torch.zeros(2, 4, 2, 2, 10, dtype=torch.bool)
+    layout[0, 0, 1, 0] = True
+    prefix = torch.zeros(2, 4, 10)
+    extrema = torch.zeros(2, 4, 2)
+    loss, _ = Consistency(outputs.device)(
+        outputs, targets, valid, torch.full((2, 3), 20.), prefix, prefix.bool(),
+        layout, extrema, extrema.bool())
+    loss.backward()
+    assert loss.isfinite() and outputs.grad.isfinite().all()
+    assert outputs.grad[0, 0, 4] > 0 and outputs.grad[1, 17, 4] == 0
+
+
 def test_batch_selection_protects_direction_but_prefers_speed_for_close_scores():
     def arm(score, rate, down_up):
         return dict(quality=dict(score=score, future={"1s":.9}, forming={"1m":.9},

@@ -32,6 +32,12 @@ directory. Then launch the full run with --profile pointing to that
 directory's forming-profile.json. Use --resume from the same snapshot to
 continue an existing V8 run. Outputs and logs stay local.
 
+Use --recover-nonfinite with the failed run as the parent after deploying a
+numerical fix. The launcher requires the recorded error step and cursor to
+match the verified checkpoint and retries the failed update in the new run.
+The consistency term masks unavailable fields before inversion and uses
+FP64 for native-unit rollups and the normalized residual.
+
 The fork preserves the V6 cursor, held-out split, RNG, and 20-pass cosine
 schedule. Adam state transfers by parameter name, with fresh slots for new
 parameters and a fresh best-checkpoint comparison for the changed objective.

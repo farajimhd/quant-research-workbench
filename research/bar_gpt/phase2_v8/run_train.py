@@ -8,8 +8,10 @@ from contextlib import closing
 import gc
 import json
 from pathlib import Path
+import re
 from shutil import copyfile
 
+import psutil
 import torch
 
 from ..phase2_v5 import run_train as shared
@@ -48,11 +50,27 @@ def transfer_state(model, optimizer, parent, contract):
                 optimizer=optimizer_data, contract=contract, best=float("inf"))
 
 
-def parent_checkpoint(root, contract):
-    if not (root/"STOP").is_file() or read(root/"progress.json")["state"] != "stopped":
+def parent_checkpoint(root, contract, *, recover_nonfinite=False):
+    progress = read(root/"progress.json")
+    failed = None
+    if recover_nonfinite:
+        if progress["state"] == "failed":
+            failed = re.fullmatch(r"FloatingPointError\('Invalid update (\d+) at (\d+)/(\d+)'\)", progress.get("error", ""))
+        if not failed:
+            raise ValueError("Recovery requires a recorded nonfinite optimizer update")
+        owner = read(root/"process.json")
+        try:
+            process = psutil.Process(owner["pid"])
+            if abs(process.create_time() - owner["created"]) < .01:
+                raise ValueError("The failed run's trainer still owns its checkpoint")
+        except psutil.NoSuchProcess:
+            pass
+    elif not (root/"STOP").is_file() or progress["state"] != "stopped":
         raise ValueError("Expected the gracefully stopped V6 source run")
     checkpoint = root/"checkpoint_last.pt"
     state = shared.load_checkpoint(checkpoint, contract)
+    if failed and tuple(map(int, failed.groups())) != (state["step"], *state["cursor"]):
+        raise ValueError("Recovery checkpoint does not identify the exact failed update")
     return state, dict(path=str(checkpoint), sha256=shared.file_hash(checkpoint), step=state["step"],
                        pass_index=state["pass_index"], cursor=list(state["cursor"]))
 
@@ -125,6 +143,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     mode = cli.add_mutually_exclusive_group(required=True)
     mode.add_argument("--parent", type=Path)
+    mode.add_argument("--recover-nonfinite", type=Path, help="Retry a failed update from its last verified checkpoint")
     mode.add_argument("--resume", action="store_true")
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--source-revision", required=True)
@@ -136,7 +155,8 @@ def main():
     cli.add_argument("--batch-trial-groups", type=int, default=80)
     opt = cli.parse_args()
     output = opt.output.resolve()
-    parent = opt.parent.resolve() if opt.parent else None
+    origin_run = opt.parent or opt.recover_nonfinite
+    parent = origin_run.resolve() if origin_run else None
     config = read((parent or output)/"manifest.json")
     previous = config["execution_model"]
     if opt.resume:
@@ -149,7 +169,7 @@ def main():
             previous["cross_timeframe"]["version"] == "exact-rollups-and-covered-trade-extrema-v2")
         if not version_ok or not previous.get("bar_encoder_handoff"):
             cli.error("Expected a compatible full V6 or V8 run with the frozen Phase 0 V8 encoder")
-        source, origin = parent_checkpoint(parent, previous)
+        source, origin = parent_checkpoint(parent, previous, recover_nonfinite=bool(opt.recover_nonfinite))
     args = argparse.Namespace(**config["arguments"])
     for name in ("unique_release", "eligibility", "teacher", "calibration", "bar_encoder_run"):
         setattr(args, name, Path(getattr(args, name)))
@@ -229,7 +249,10 @@ def main():
                 return
             sample = subset(units)
             if not opt.resume:
-                for name in ("ticker-symbols.json",):
+                inherited = ["ticker-symbols.json"]
+                if previous["version"] == VERSION:
+                    inherited.append("training-target-distribution-v2.json")
+                for name in inherited:
                     if (parent/name).is_file():
                         copyfile(parent/name, output/name)
                 shared.save_checkpoint(checkpoint, saved)

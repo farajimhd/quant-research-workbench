@@ -41,10 +41,14 @@ def forming_loss(output, target, valid, anchor, weights):
         weights.direction * sum(direction_losses) / 2)
 
 
-def native_fields(logs):
+def native_fields(logs, valid, fields):
     # Only audited composable fields are used here. Quote OHLC includes carried
     # projections, proving a different reducer from a simple OHLC rollup.
-    selected = torch.stack([logs[..., field] for field in FIELDS], dim=-1)
+    selected = logs.index_select(-1, fields)
+    # Forecast activity coordinates can temporarily exceed the FP32 exp range.
+    # Keep both the inverse and the asinh-normalized residual in FP64: masking
+    # an already overflowed inverse can leave 0 * inf in its backward pass.
+    selected = torch.where(valid, selected, 0).double()
     quantities = (False, False, False, False, True, True, False, True, False, True)
     return torch.stack([value.expm1() if activity else value.exp()
                         for value, activity in zip(selected.unbind(-1), quantities)], -1)
@@ -92,8 +96,9 @@ class Consistency:
 
     def __call__(self, outputs, targets, valid, latest, prefix, prefix_valid, layouts,
                  observed_extrema, observed_extrema_valid, *, diagnostics=False):
-        pred, actual = native_fields(outputs), native_fields(targets)
         valid = valid.index_select(-1, self.fields)
+        pred = native_fields(outputs, valid, self.fields)
+        actual = native_fields(targets, valid, self.fields)
         price_factor = (1000 / latest.index_select(-1, self.reference_fields).clamp_min(1e-12))[:, None, None]
         results = []
         for frames, width, children, direct in self.groups:
@@ -144,4 +149,4 @@ class Consistency:
             return (total / count.clamp_min(1)).sum() / (count > 0).sum().clamp_min(1)
         exact = average(totals[:, 0], totals[:, 1])
         bounds = average(totals[:, 2], totals[:, 3])
-        return exact + .25 * bounds, totals
+        return (exact + .25 * bounds).to(outputs.dtype), totals
