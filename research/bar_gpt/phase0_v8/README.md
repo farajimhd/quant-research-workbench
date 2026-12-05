@@ -103,3 +103,5 @@ The report counts OHLC violations before and after projection.
 Pass `--continue-from <completed-geometry-runtime>` with a new output directory
 to run passes 6–10 at a fixed `2e-6`. The continuation carries forward the final
 optimizer and RNG state, the overall step, and the verified best checkpoint.
+Use `--additional-passes 3 --continuation-rate 1e-6` to append three passes at
+that fixed rate to any completed geometry segment.

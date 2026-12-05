@@ -276,10 +276,14 @@ def train(args, teacher, dataset, store, setting, reporter, stopped, contract, *
             reporter.update(stage="development")
             evaluate(teacher,dataset["parts"][1],args,store,bf16,0,1,reporter,stopped,full=False,batch=validation_batch)
         while epoch < epochs:
-            lr = (shared.cosine_by_pass(continuation["start"],continuation["end"],
-                                       epoch-continuation.get("first_pass_index",EPOCHS),
-                                       continuation["passes"])
-                  if continuation else learning_rate(epoch))
+            if continuation is None:
+                lr = learning_rate(epoch)
+            elif continuation["start"] == continuation["end"]:
+                lr = continuation["start"]
+            else:
+                lr = shared.cosine_by_pass(continuation["start"],continuation["end"],
+                                           epoch-continuation.get("first_pass_index",EPOCHS),
+                                           continuation["passes"])
             for group in opt.param_groups:
                 group["lr"] = lr
             reporter.update(stage="training",epoch=epoch+1,pass_origins_done=consumed,
